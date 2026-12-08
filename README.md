@@ -8,11 +8,37 @@ DSH's working model is good at execution and is not a reliable judge of its own 
 - **`codex_audit`** — before the work is called finished, Codex tests each claim as `VERIFIED`, `CONTRADICTED` or `UNVERIFIED`, reports findings ordered by severity, and returns a **repair plan** that would flip a failing verdict.
 - A **Codex Supervisor** chip beside the input box opens the settings popover; the same form is on the plugin's page in **Settings → Plugins**.
 
+> **Installing this for a user?** See [Let an agent do it](#let-an-agent-do-it): one `plugin_manager` call, no manual UI steps.
+
 ## Install
 
 Requirements: DeepSeek Harness with a Web profile, and the Codex CLI installed and signed in for the same user (`npm install -g @openai/codex`, then `codex login`).
 
 The plugin has no runtime dependencies and no build step, so this repository is already the package: nothing has to be installed before it, and `node_modules` is not needed.
+
+### Let an agent do it
+
+Hand your DSH agent this repository URL and say "install this". Nothing here needs the Plugins page. The agent should:
+
+1. **Check the requirement.** `codex --version` must print a version. If it fails, install the CLI with `npm install -g @openai/codex` and ask the user to run `codex login` — a missing login cannot be fixed without them.
+2. **Install the bundle.** Call the `plugin_manager` tool with `action: "install_bundle"` and `target: "github:juyipeng/dsh-plugin-codex-supervisor"`.
+3. **If that reports `connection to github.com timed out`**, the machine cannot reach github.com over HTTPS even though git can. Clone and install the clone instead — `git` often has a route or proxy that a raw connection probe does not:
+   ```sh
+   git clone https://github.com/juyipeng/dsh-plugin-codex-supervisor.git
+   ```
+   then call `install_bundle` again with that folder as `target`.
+4. **Verify, do not assume.** The result must say `application: applied`. Then `codex_supervise` and `codex_audit` must appear in the tool list, and a **Codex Supervisor** chip beside the input box. If the result says `restart-required` or `failed`, report that instead of claiming success.
+5. **Do not** edit the profile's `cordis.patch.yml` or `package.json`, and do not run `pnpm` in the profile directory: `install_bundle` owns package installation and bundle selection, and hand edits there need an approval the user did not grant.
+6. **Report** that both roles default to on, that the chip beside the input box carries the switches, and that nothing else is required.
+
+An agent with only a shell, not DSH's tools, can do the first half:
+
+```sh
+git clone https://github.com/juyipeng/dsh-plugin-codex-supervisor.git
+dsh plugin --profile <profile> add <the clone>
+```
+
+That installs the package, but bundle selection still happens in **Settings → Plugins**; that one click cannot be skipped from outside DSH. Prefer handing the work to a DSH agent when there is one.
 
 ### From GitHub, by cloning
 
