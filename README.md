@@ -1,3 +1,5 @@
+English | [中文](README.zh.md)
+
 # dsh-plugin-codex-supervisor
 
 Codex as supervisor and auditor for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
