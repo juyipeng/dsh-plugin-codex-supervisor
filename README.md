@@ -58,15 +58,9 @@ Where github.com is reachable over HTTPS, the plugin manager also accepts the re
 github:juyipeng/dsh-plugin-codex-supervisor
 ```
 
-The same name works with npm once the package is published:
-
-```sh
-npm install -g dsh-plugin-codex-supervisor
-```
-
 ### Updating
 
-A clone updates with `git pull` followed by toggling the plugin's row in **Settings → Plugins**, which re-imports the changed files. An install made from `github:` or npm is refreshed by adding it again.
+A clone updates with `git pull` followed by toggling the plugin's row in **Settings → Plugins**, which re-imports the changed files. An install made from `github:` is refreshed by adding it again.
 
 ## Configure
 
@@ -81,6 +75,8 @@ Click the Codex chip beside the input box, or open the plugin's page under **Set
 | Timeout | Deadline for one call, in seconds. |
 
 Settings live in `$DSH_HOME/codex-supervisor/settings.json`. The row's `config` only seeds a profile that has never opened the panel.
+
+A new human request injects a one-line reminder until `codex_supervise` has run for that task, so asking for the plan is the default first move instead of something you have to remember to say.
 
 ## Why the evidence is collected by the host
 
@@ -97,18 +93,6 @@ The plugin imports no DSH packages, so it resolves from its own directory. Cordi
 ### Reloading after an edit
 
 Plugin modules are served `immutable` with a revision in the request URL, so a page refresh alone keeps the old bytes. A profile recomposition re-imports the changed files of a linked package and bumps the revision; the open page then swaps the client plugin in place. Any Plugin Manager operation on the row — turning it off and on again — performs that recomposition, and `hmr.root` in the profile patch would make file saves trigger it automatically.
-
-### Publishing
-
-Publishing to npm is optional: the GitHub install above is a complete path. To publish anyway:
-
-```sh
-npm test            # also runs automatically through prepublishOnly
-npm pack --dry-run  # confirm the file list
-npm publish
-```
-
-The manifest declares `dsh.bundle.patch` and `dsh.client`, so an installed copy is a complete bundle: patch, Host plugin, browser panel, locale, icon and detail document. There is no build step.
 
 ## License
 

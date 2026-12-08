@@ -58,15 +58,9 @@ git clone git@github.com:juyipeng/dsh-plugin-codex-supervisor.git
 github:juyipeng/dsh-plugin-codex-supervisor
 ```
 
-包发布到 npm 之后，同名也可用：
-
-```sh
-npm install -g dsh-plugin-codex-supervisor
-```
-
 ### 更新
 
-克隆安装的，`git pull` 之后在 **设置 → 插件** 里把该行关掉再打开，即可重新导入改动过的文件。用 `github:` 规格或 npm 安装的，重新添加一次即可。
+克隆安装的，`git pull` 之后在 **设置 → 插件** 里把该行关掉再打开，即可重新导入改动过的文件。用 `github:` 规格安装的，重新添加一次即可。
 
 ## 配置
 
@@ -81,6 +75,8 @@ npm install -g dsh-plugin-codex-supervisor
 | 超时 | 单次调用的时限，单位秒。 |
 
 设置保存在 `$DSH_HOME/codex-supervisor/settings.json`。插件行的 `config` 只用于给从未打开过面板的 profile 播种默认值。
+
+每当用户提出一个新的请求，插件会注入一行提醒，直到这次任务跑过 `codex_supervise` 为止——所以「先问方案」是默认的第一步，而不是要用户特意交代才发生。
 
 ## 为什么证据由宿主采集
 
@@ -97,18 +93,6 @@ npm test
 ### 改完如何生效
 
 插件模块以 `immutable`、带 revision 的 URL 提供，所以单纯刷新页面拿到的仍是旧字节。一次 profile 重组会重新导入这个关联包改动过的文件并更新 revision，已打开的页面随即就地替换客户端插件。对该行做任何一次插件管理器操作——关掉再打开——就会触发这次重组；在 profile patch 里配置 `hmr.root` 可以让保存文件自动触发。
-
-### 发布
-
-发布到 npm 是可选的：上面的 GitHub 安装已经是完整路径。若要发布：
-
-```sh
-npm test            # prepublishOnly 也会自动跑
-npm pack --dry-run  # 确认文件清单
-npm publish
-```
-
-清单里声明了 `dsh.bundle.patch` 与 `dsh.client`，所以装好的副本就是完整 bundle：patch、Host 插件、浏览器面板、语言资源、图标与详情文档。没有构建步骤。
 
 ## 许可证
 

@@ -90,6 +90,18 @@ function fakeHost() {
 }
 
 /**
+ * Find one registered prompt context by name.
+ * @param {object} record - fake host records.
+ * @param {string} name - context name.
+ * @returns {object} the registration.
+ */
+function contextNamed(record, name) {
+  const found = record.contexts.find(entry => entry.name === name)
+  assert.ok(found !== undefined, `missing prompt context ${name}`)
+  return found
+}
+
+/**
  * Run one request through a recorded route handler.
  * @param {object} route - recorded route registration.
  * @param {Request} request - request to send.
@@ -121,8 +133,7 @@ test('installing the plugin registers both roles, the guidance, and the panel ro
     assert.equal(record.routes[0].path, ROUTE_PATH)
     assert.deepEqual(record.routes[0].methods, ['GET', 'POST'])
 
-    assert.equal(record.contexts.length, 1)
-    assert.equal(record.contexts[0].name, 'codex-supervisor:audit-debt')
+    assert.deepEqual(record.contexts.map(entry => entry.name).sort(), ['codex-supervisor:audit-debt', 'codex-supervisor:plan-debt'])
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
@@ -195,7 +206,7 @@ test('a changed file leaves an audit debt that the audit itself clears', async (
       { name, agent, signal: new AbortController().signal },
       { isError, value },
     )
-    const debt = () => String(record.contexts[0].text({ agent }))
+    const debt = () => String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent }))
 
     assert.equal(debt(), '', 'a fresh session owes nothing')
 
@@ -237,7 +248,7 @@ test('a rejection keeps the debt and points at the repair thread', async () => {
       { name, agent, signal: new AbortController().signal },
       { isError: false, value },
     )
-    const debt = () => String(record.contexts[0].text({ agent }))
+    const debt = () => String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent }))
 
     emit('write')
     emit('codex_audit', { verdict: 'FAIL', threadId: 'abc-123' })
@@ -278,13 +289,58 @@ test('the reminder disappears when audit is switched off', async () => {
       { name: 'write', agent, signal: new AbortController().signal },
       { isError: false },
     )
-    assert.match(String(record.contexts[0].text({ agent })), /codex_audit/)
+    assert.match(String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent })), /codex_audit/)
 
     await call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`, {
       method: 'POST',
       body: JSON.stringify({ op: 'save', patch: { audit: false } }),
     }))
-    assert.equal(String(record.contexts[0].text({ agent })), '')
+    assert.equal(String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent })), '')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a new human request raises a plan reminder until supervision runs', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const session = {}
+    const plan = () => String(contextNamed(record, 'codex-supervisor:plan-debt').text({ agent: { session } }))
+    const emit = (type, data) => record.handlers['session/event'](session, { type, data })
+
+    assert.equal(plan(), '', 'nothing is pending before a request')
+
+    emit('user/message', { source: { kind: 'time-context' } })
+    assert.equal(plan(), '', 'injected context is not a request')
+
+    emit('user/message', { source: { kind: 'user' } })
+    assert.match(plan(), /no Codex plan yet/)
+    assert.match(plan(), /codex_supervise/)
+
+    emit('turn/end', {})
+    assert.equal(plan(), '', 'a finished turn owes no plan')
+
+    emit('user/message', { source: { kind: 'user' } })
+    assert.match(plan(), /no Codex plan yet/)
+    record.handlers['tools/result'](
+      { name: 'codex_supervise', agent: { session }, signal: new AbortController().signal },
+      { isError: false, value: { verdict: 'PROCEED' } },
+    )
+    assert.equal(plan(), '', 'supervision clears it')
+
+    await call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'save', patch: { supervise: false } }),
+    }))
+    emit('user/message', { source: { kind: 'user' } })
+    assert.equal(plan(), '', 'nothing is injected while supervision is off')
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous

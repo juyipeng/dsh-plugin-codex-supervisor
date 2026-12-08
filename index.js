@@ -55,13 +55,15 @@ than advises. It sees only what the harness collects — the user's original req
 log, the tool calls and results that really ran, and the git diff — so do not narrate the task. What
 you write is labeled unverified; make it claim-shaped.
 
-Normal budget is one supervision and one audit per substantial task. A redundant call costs a minute;
-skipping one is how a wrong decision reaches the user.`
+Normal budget is one supervision and one audit per substantial task, and the order matters: get
+the plan, do the work, then audit the result. A redundant call costs a minute; skipping the plan is
+how a wrong decision reaches the user.`
 
 /** Added when supervision is on. */
-const POLICY_SUPERVISE = `\`codex_supervise\` — before the work, and whenever you are stuck. Any one of these is enough:
+const POLICY_SUPERVISE = `\`codex_supervise\` — start a non-trivial task by asking how it should be done, before your first
+edit. Any one of these is enough:
 
-- more than one file will change and nothing has been edited yet in this task;
+- the task needs more than one file changed, or you cannot see the whole shape of it yet;
 - a public interface, a stored schema or migration, an auth or permission rule, a dependency list, or
   a build/release script is touched;
 - the step cannot be undone by reverting files: migrating data, deleting anything, publishing,
@@ -69,8 +71,10 @@ const POLICY_SUPERVISE = `\`codex_supervise\` — before the work, and whenever 
 - the user approved a plan ("do it", "go ahead", "按这个做");
 - the same fix has already failed twice;
 - a consequential conclusion is about to be stated, even when no file changes — an architecture
-  verdict, a root-cause claim, a research conclusion;
-- this session has not been supervised yet and the task is not a one-liner.`
+  verdict, a root-cause claim, a research conclusion.
+
+Phases: \`guide\` when the approach is not settled, \`review\` when you have a plan and want it
+corrected, \`unblock\` when you are stuck. A one-line answer or ordinary chat does not need one.`
 
 /** Added when audit is on. */
 const POLICY_AUDIT = `\`codex_audit\` — at the moment you are about to write "done", "fixed", "working" or "should now", and
@@ -477,6 +481,35 @@ export async function apply(ctx, rawConfig) {
     verdicts: AUDIT_VERDICTS,
   })
 
+  // The audit reminder fires once work has changed files; this one fires when a
+  // task begins, which is the moment the agent would otherwise start editing on
+  // its own judgement. Both are state-driven: a paragraph in the system prompt
+  // is too far away, and "decide whether this task is important" is exactly the
+  // judgement an unreliable model gets wrong.
+  const planning = new WeakMap()
+  ctx.on('session/event', (session, event) => {
+    if (session === null || typeof session !== 'object') return
+    if (event === null || typeof event !== 'object') return
+    if (event.type === 'user/message') {
+      if (event.data?.source?.kind === 'user') planning.set(session, true)
+    } else if (event.type === 'turn/end') {
+      // A turn that ends owes nothing: the reminder is about not starting
+      // unprompted work, not about carrying a debt across the conversation.
+      planning.set(session, false)
+    }
+  })
+
+  ctx.effect(() => ctx.systemPrompt.context({
+    name: 'codex-supervisor:plan-debt',
+    order: PROMPT_ORDER + 4,
+    text: context => {
+      if (!settings().supervise) return ''
+      const session = context?.agent?.session
+      if (session === undefined || session === null || planning.get(session) !== true) return ''
+      return 'This task has no Codex plan yet. Before your first edit, call codex_supervise with phase "guide" to get the approach and the steps.'
+    },
+  }), 'codex-supervisor: plan reminder')
+
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'tool:codex-supervisor',
     order: PROMPT_ORDER,
@@ -494,6 +527,8 @@ export async function apply(ctx, rawConfig) {
     const agent = exec?.agent
     if (agent === undefined || exec?.signal?.aborted === true) return
     if (result?.isError === true) return
+    const session = agent.session
+    if (exec.name === 'codex_supervise' && session !== undefined && session !== null) planning.set(session, false)
     const entry = changed.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false }
     if (exec.name === 'codex_audit') {
       const value = result?.value ?? {}

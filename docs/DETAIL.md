@@ -75,10 +75,15 @@ The two roles are independent: either one alone, both, or neither. The guidance 
 
 The guidance is a checklist, not a judgment call:
 
-- **Supervision** is due before the first edit of a multi-file task; when a public interface, a stored schema or migration, an auth or permission rule, a dependency list, or a build/release script is touched; when a step cannot be undone by reverting files — migrating data, deleting anything, publishing, sending, or installing globally; when the user approves a plan ("do it", "go ahead"); after the same fix has already failed twice; and whenever a session has not been supervised yet and the task is not a one-liner.
+- **Supervision** is due at the start of a non-trivial task, before the first edit: when more than one file will change or the shape of the task is not yet clear; when a public interface, a stored schema or migration, an auth or permission rule, a dependency list, or a build/release script is touched; when a step cannot be undone by reverting files — migrating data, deleting anything, publishing, sending, or installing globally; when the user approves a plan ("do it", "go ahead"); after the same fix has already failed twice; and before stating a consequential conclusion that changes nothing on disk.
 - **Audit** is due at the moment a change is about to be reported as done, and before any commit, push, release or handoff.
 
-A static paragraph loses to completion bias — by the time the agent is writing "done", the instruction is far away and the transaction already feels finished. So the plugin also watches the activity itself: once a file is changed, an `audit-debt` context stays in front of the model ("this turn has changed N files and no codex_audit has run since") until an audit clears it. Failed writes do not count, reads do not count, and with the auditor switched off nothing is injected.
+A static paragraph is a poor reminder: by the time a decision is due it is far away, and "decide whether this task is important" is the exact judgement an unreliable model gets wrong. So the plugin tracks the two states itself and injects a line only while the state holds:
+
+- **`plan-debt`** — a new human request raises it; `codex_supervise` clears it, and so does the end of the turn, so a one-line answer or ordinary chat is never nagged. While it is up the agent reads "this task has no Codex plan yet", which is what makes asking for the plan the default first move rather than something the user has to ask for.
+- **`audit-debt`** — a file-modifying tool result raises it; only a passing audit on the rejecting thread clears it. Failed writes do not count, reads do not count, and a rejection keeps the debt with a pointer to its repair plan.
+
+Neither context is injected while its role is switched off.
 
 Changes take effect on the next turn; no restart and no new session are needed.
 
