@@ -12,19 +12,33 @@ DSH's working model is good at execution and is not a reliable judge of its own 
 
 Requirements: DeepSeek Harness with a Web profile, and the Codex CLI installed and signed in for the same user (`npm install -g @openai/codex`, then `codex login`).
 
+The plugin has no runtime dependencies and no build step, so this repository is already the package: nothing has to be installed before it, and `node_modules` is not needed.
+
+### From GitHub, by cloning
+
+```sh
+git clone git@github.com:juyipeng/dsh-plugin-codex-supervisor.git
+```
+
+Then **Settings → Plugins → Add plugin** and choose the cloned folder. This path needs only SSH access to GitHub, and it is the one to use when `github.com` is not reachable over HTTPS.
+
+### From a git spec
+
+Where github.com is reachable over HTTPS, the plugin manager also accepts the repository shorthand directly in **Add plugin**:
+
+```text
+github:juyipeng/dsh-plugin-codex-supervisor
+```
+
+The same name works with npm once the package is published:
+
 ```sh
 npm install -g dsh-plugin-codex-supervisor
 ```
 
-Then add it to a profile: **Settings → Plugins → Add plugin** and enter `dsh-plugin-codex-supervisor`. It appears in the bundle list with two switches — Supervisor and Auditor.
+### Updating
 
-To try it from a checkout instead, point a profile at the directory:
-
-```yaml
-- insert:
-    - id: codex-supervisor
-      name: 'dsh-plugin-codex-supervisor'
-```
+A clone updates with `git pull` followed by toggling the plugin's row in **Settings → Plugins**, which re-imports the changed files. An install made from `github:` or npm is refreshed by adding it again.
 
 ## Configure
 
@@ -57,6 +71,8 @@ The plugin imports no DSH packages, so it resolves from its own directory. Cordi
 Plugin modules are served `immutable` with a revision in the request URL, so a page refresh alone keeps the old bytes. A profile recomposition re-imports the changed files of a linked package and bumps the revision; the open page then swaps the client plugin in place. Any Plugin Manager operation on the row — turning it off and on again — performs that recomposition, and `hmr.root` in the profile patch would make file saves trigger it automatically.
 
 ### Publishing
+
+Publishing to npm is optional: the GitHub install above is a complete path. To publish anyway:
 
 ```sh
 npm test            # also runs automatically through prepublishOnly
