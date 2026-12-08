@@ -6,7 +6,7 @@
 
 DSH 的工作模型擅长执行，却不擅长评判自己的工作。这个 bundle 通过本机的 `codex` CLI，给它两种被另一个模型检查的方式：
 
-- **`codex_supervise`** —— 在工作开始前或进行中，Codex 从用户真正的原始需求推导验收标准，然后批准方案、要求修改或直接否决。阶段有 `plan`、`review`、`unblock`。
+- **`codex_supervise`** —— Codex 想清楚这项工作该怎么做、定下做法，然后告诉 dsh 怎么执行：方向、按顺序的步骤、背后的理由，以及验证结果对不对的检查项。它是指导，不是审批。阶段有 `guide`、`review`、`unblock`。
 - **`codex_audit`** —— 在宣布完成之前，Codex 逐条把声称判为 `VERIFIED`、`CONTRADICTED` 或 `UNVERIFIED`，按严重程度列出问题，并给出一份能扭转失败结论的**修复方案**。
 - 输入框旁的 **Codex Supervisor** 小按钮打开设置弹层；插件页（**设置 → 插件**）里有同一份表单。
 

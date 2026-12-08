@@ -2,7 +2,7 @@
 
 DSH is good at doing the work and is not a reliable judge of its own work. This plugin gives it two ways to be held to account by a different model — OpenAI Codex, running locally through the `codex` CLI:
 
-- **`codex_supervise`** — before or during work: Codex derives the acceptance checks from what the user actually asked for, then approves the approach, orders changes, or rejects it.
+- **`codex_supervise`** — Codex works out how the work should be done, decides it, and tells dsh how to proceed: the approach, the ordered steps, the reasoning, and the checks. Guidance, not approval.
 - **`codex_audit`** — before the work is called finished: Codex checks the result and reports what is broken, claim by claim, with a verdict and a repair plan.
 
 ## Install
@@ -32,11 +32,11 @@ If the session log holds no human request, the record says so explicitly and Cod
 
 `phase` selects the job:
 
-- `plan` — nothing is built yet; decide how it should be done.
-- `review` — a plan or partial work exists; judge it (default).
-- `unblock` — the agent is stuck; diagnose the obstacle before proposing a way through.
+- `guide` — nothing is built yet; work out how it should be done and decide it (default).
+- `review` — a plan or partial work exists; judge it, correct it, and say what to do next.
+- `unblock` — the agent is stuck; diagnose the obstacle before giving the way through.
 
-The answer must contain: what the user actually asked for (including any part of the agent's framing Codex rejects), numbered acceptance checks derived from the request and the repository, a one-line judgment (`APPROVED` / `CHANGES REQUIRED` / `WRONG APPROACH`), executable directives, the traps this work is likely to hit, and what could not be verified.
+The answer must contain: what the situation really is (including anything the agent misunderstood), the call — `PROCEED`, `ADJUST`, or `ASK` — with the approach it recommends, ordered steps for doing it, the reasoning behind them, the checks that prove the result is right, the traps this work is likely to hit, and what could not be verified.
 
 ## Audit
 

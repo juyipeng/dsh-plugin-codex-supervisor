@@ -32,7 +32,7 @@ export const inject = ['tools', 'systemPrompt', 'subprocess', 'workingDirectory'
 const PROMPT_ORDER = 3060
 
 /** Verdict words each role is asked to lead with. */
-const SUPERVISE_VERDICTS = ['WRONG APPROACH', 'CHANGES REQUIRED', 'APPROVED']
+const SUPERVISE_VERDICTS = ['PROCEED', 'ADJUST', 'ASK']
 const AUDIT_VERDICTS = ['PASS WITH ISSUES', 'PASS', 'FAIL']
 
 /** Config defaults; the plugin works with no configuration at all. */
@@ -100,9 +100,11 @@ function policyText(active) {
 }
 
 const SUPERVISE_DESCRIPTION = [
-  'Put this work under Codex supervision: it derives the acceptance checks from the user\'s actual request, then approves the approach, orders changes, or rejects it.',
+  'Ask Codex to work out how this should be done, decide it, and tell you how to proceed: the approach, the ordered steps, the reasoning behind them, and the checks that prove the result is right.',
   '',
-  'Call it before a consequential stretch of work you cannot cheaply undo (architecture, data model, migrations, permissions, anything the user is about to approve), and when you are stuck.',
+  'Call it before a consequential stretch of work you cannot cheaply undo (architecture, data model, migrations, permissions, anything the user is about to approve), when you are stuck, and before stating a consequential conclusion you are not sure of. This is guidance, not approval: you get a direction and the thinking behind it.',
+  '',
+  'Phases: `guide` when nothing is built yet and you want the approach decided; `review` when you already have a plan and want it corrected; `unblock` when you are stuck.',
   '',
   'You do not write the evidence. The harness reads the original user requests from the session log, the tool activity that actually ran, and the git diff; Codex may also read the repository itself. What you supply is your own account, and it is labeled unverified because you cannot see which of your beliefs are false. So:',
   '- `goal` is what you think you are achieving. Codex checks it against the user\'s words.',
@@ -110,7 +112,7 @@ const SUPERVISE_DESCRIPTION = [
   '- `claims` are the specific beliefs the plan depends on, especially ones that would change everything if false. They get tested.',
   '- `constraints` are limits you believe are binding; Codex will challenge one that contradicts the request.',
   '',
-  'Returns directives to follow, plus the checks that will decide whether the work is accepted. Pass `thread` from a result to continue the same supervision.',
+  'Returns the call (PROCEED, ADJUST, or ASK), the steps to take, the reasoning, the checks, and the traps. Pass `thread` from a result to continue the same guidance.',
 ].join('\n')
 
 const AUDIT_DESCRIPTION = [
@@ -149,8 +151,8 @@ const SUPERVISE_PARAMETERS = {
     },
     phase: {
       type: 'string',
-      enum: ['plan', 'review', 'unblock'],
-      description: 'plan: nothing is built yet and Codex should decide how. review: a plan or partial work exists and Codex should judge it (default). unblock: you are stuck and Codex should diagnose the obstacle.',
+      enum: ['guide', 'review', 'unblock'],
+      description: 'guide: nothing is built yet and Codex should decide the approach (default). review: a plan or partial work exists and Codex should judge and correct it. unblock: you are stuck and Codex should diagnose the obstacle.',
     },
     plan: {
       type: 'string',
@@ -372,7 +374,7 @@ export async function apply(ctx, rawConfig) {
     }
     const prompt = spec.role === 'audit'
       ? buildAuditPrompt(record)
-      : buildSupervisePrompt(record, spec.args.phase ?? 'review')
+      : buildSupervisePrompt(record, spec.args.phase ?? 'guide')
     const executablePath = await resolveExecutablePath(active.executable)
     const result = await runConsult({
       subprocess: ctx.subprocess,
@@ -439,7 +441,7 @@ export async function apply(ctx, rawConfig) {
         title: `Codex ${spec.role}: ${clip(args.goal ?? args.question ?? '', 62)}`,
         kind: 'other',
         rawInput: {
-          ...spec.role === 'supervise' ? { phase: args.phase ?? 'review' } : {},
+          ...spec.role === 'supervise' ? { phase: args.phase ?? 'guide' } : {},
           goal: args.goal,
           ...args.thread === undefined ? {} : { thread: args.thread },
         },

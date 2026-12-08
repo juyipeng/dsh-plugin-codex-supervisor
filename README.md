@@ -6,7 +6,7 @@ Codex as supervisor and auditor for [DeepSeek Harness](https://github.com/deepse
 
 DSH's working model is good at execution and is not a reliable judge of its own work. This bundle gives it two ways to be checked by a different model, through the local `codex` CLI:
 
-- **`codex_supervise`** — before or during a stretch of work, Codex derives the acceptance checks from the user's actual request, then approves the approach, orders changes, or rejects it. Phases: `plan`, `review`, `unblock`.
+- **`codex_supervise`** — Codex works out how the work should be done, decides it, and tells dsh how to proceed: the approach, the ordered steps, the reasoning behind them, and the checks that prove the result is right. Guidance, not approval. Phases: `guide`, `review`, `unblock`.
 - **`codex_audit`** — before the work is called finished, Codex tests each claim as `VERIFIED`, `CONTRADICTED` or `UNVERIFIED`, reports findings ordered by severity, and returns a **repair plan** that would flip a failing verdict.
 - A **Codex Supervisor** chip beside the input box opens the settings popover; the same form is on the plugin's page in **Settings → Plugins**.
 

@@ -82,16 +82,19 @@ test('a non-repository workspace explains itself', () => {
 })
 
 test('each phase asks the supervisor for a different job', () => {
-  assert.match(buildSupervisePrompt(RECORD, 'plan'), /The work has not started/)
-  assert.match(buildSupervisePrompt(RECORD, 'unblock'), /The agent is stuck/)
-  assert.match(buildSupervisePrompt(RECORD, 'review'), /has a plan or partial work/)
+  assert.match(buildSupervisePrompt(RECORD, 'guide'), /The work has not started\. Work out what should be done/)
+  assert.match(buildSupervisePrompt(RECORD, 'unblock'), /The agent is stuck\. Diagnose the actual obstacle/)
+  assert.match(buildSupervisePrompt(RECORD, 'review'), /has a plan or partial work\. Judge it/)
 })
 
-test('the supervisor must derive checks and may reject the framing', () => {
-  const prompt = buildSupervisePrompt(RECORD, 'review')
-  assert.match(prompt, /Acceptance checks[\s\S]*Derive them from the user's request\nand the repository, not from the agent's plan/)
-  assert.match(prompt, /name any part of the agent's framing you reject/)
-  assert.match(prompt, /APPROVED, CHANGES REQUIRED, or WRONG APPROACH/)
+test('the supervisor teaches and decides instead of grading the agent', () => {
+  const prompt = buildSupervisePrompt(RECORD, 'guide')
+  assert.match(prompt, /You are the teacher and supervisor of another AI agent/)
+  assert.match(prompt, /you are not grading it; you are\s+supplying the thinking it is missing/)
+  assert.match(prompt, /## The call\nOne line: PROCEED, ADJUST, or ASK/)
+  assert.match(prompt, /## How to do it\n[\s\S]*This is the part the agent\s+acts on/)
+  assert.match(prompt, /## Checks\nHow to know the work is right/)
+  assert.match(prompt, /name anything the agent has misunderstood/)
 })
 
 test('the auditor must verify rather than confirm, and name its gaps', () => {
