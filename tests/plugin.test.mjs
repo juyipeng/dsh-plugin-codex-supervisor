@@ -1,0 +1,330 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ROUTE_PATH } from '../lib/panel-route.js'
+
+/**
+ * Load the plugin module with an isolated harness home.
+ * @returns {Promise<object>} the plugin module.
+ */
+async function loadPlugin() {
+  return import('../index.js')
+}
+
+/**
+ * A host context that records what the plugin registers.
+ * @returns {object} the fake context and its records.
+ */
+function fakeHost() {
+  const record = {
+    tools: [],
+    sections: [],
+    contexts: [],
+    routes: [],
+    handlers: {},
+    effects: 0,
+    injects: [],
+  }
+  const ctx = {
+    tools: {
+      register(definition, options) {
+        record.tools.push({ definition, options })
+        return () => {}
+      },
+    },
+    on(name, handler) {
+      record.handlers[name] = handler
+      return () => {}
+    },
+    systemPrompt: {
+      section(spec) {
+        record.sections.push(spec)
+        return () => {}
+      },
+      context(spec) {
+        record.contexts.push(spec)
+        return () => {}
+      },
+    },
+    subprocess: {
+      async resolveExecutable() {
+        return 'C:\\fake\\codex.exe'
+      },
+      spawn() {
+        throw new Error('a consult must not run in this test')
+      },
+    },
+    workingDirectory: {
+      async ensure() {
+        return 'C:\\work'
+      },
+    },
+    effect(factory) {
+      record.effects++
+      const disposer = factory()
+      assert.equal(typeof disposer, 'function', 'every effect must return a cleanup')
+      return () => {}
+    },
+    inject(deps, callback) {
+      record.injects.push(deps)
+      callback({
+        effect(factory) {
+          const disposer = factory()
+          assert.equal(typeof disposer, 'function', 'every effect must return a cleanup')
+          return () => {}
+        },
+        connection: {
+          fetch: {
+            register(route) {
+              record.routes.push(route)
+              return () => {}
+            },
+          },
+        },
+      })
+    },
+  }
+  return { ctx, record }
+}
+
+/**
+ * Run one request through a recorded route handler.
+ * @param {object} route - recorded route registration.
+ * @param {Request} request - request to send.
+ * @returns {Promise<object>} decoded JSON.
+ */
+async function call(route, request) {
+  const response = await route.fetch(request)
+  return { status: response.status, body: await response.json() }
+}
+
+test('installing the plugin registers both roles, the guidance, and the panel route', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+
+    assert.deepEqual(record.tools.map(entry => entry.definition.name).sort(), ['codex_audit', 'codex_supervise'])
+    for (const tool of record.tools) assert.equal(typeof tool.options.when, 'function')
+
+    assert.equal(record.sections.length, 1)
+    assert.equal(record.sections[0].name, 'tool:codex-supervisor')
+    assert.match(String(record.sections[0].text()), /Codex reviews this work independently/)
+    assert.match(String(record.sections[0].text()), /same fix has already failed twice/)
+
+    assert.equal(record.routes.length, 1)
+    assert.equal(record.routes[0].path, ROUTE_PATH)
+    assert.deepEqual(record.routes[0].methods, ['GET', 'POST'])
+
+    assert.equal(record.contexts.length, 1)
+    assert.equal(record.contexts[0].name, 'codex-supervisor:audit-debt')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('each role has its own switch, and both off leaves no trace', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const supervise = record.tools.find(entry => entry.definition.name === 'codex_supervise')
+    const audit = record.tools.find(entry => entry.definition.name === 'codex_audit')
+    const section = record.sections[0]
+    const route = record.routes[0]
+    const save = patch => call(route, new Request(`http://127.0.0.1${ROUTE_PATH}`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'save', patch }),
+    }))
+
+    await save({ supervise: false })
+    assert.equal(supervise.options.when(), false, 'supervision is off')
+    assert.equal(audit.options.when(), true, 'audit is untouched')
+    const auditOnly = String(section.text())
+    assert.match(auditOnly, /codex_audit/)
+    assert.doesNotMatch(auditOnly, /codex_supervise/)
+    await assert.rejects(
+      supervise.definition.execute({ goal: 'g' }, { agent: {}, signal: new AbortController().signal }),
+      /supervision is turned off/,
+    )
+
+    await save({ supervise: true, audit: false })
+    assert.equal(supervise.options.when(), true)
+    assert.equal(audit.options.when(), false)
+    const superviseOnly = String(section.text())
+    assert.match(superviseOnly, /codex_supervise/)
+    assert.doesNotMatch(superviseOnly, /codex_audit/)
+    await assert.rejects(
+      audit.definition.execute({ goal: 'g', claimedOutcome: 'o' }, { agent: {}, signal: new AbortController().signal }),
+      /audits are turned off/,
+    )
+
+    await save({ audit: true })
+    assert.match(String(section.text()), /codex_supervise[\s\S]*codex_audit/)
+
+    await save({ supervise: false, audit: false })
+    assert.equal(record.tools.every(entry => entry.options.when() === false), true, 'both tools leave the toolset')
+    assert.equal(String(section.text()), '', 'no guidance is injected')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a changed file leaves an audit debt that the audit itself clears', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const agent = {}
+    const emit = (name, isError = false, value) => record.handlers['tools/result'](
+      { name, agent, signal: new AbortController().signal },
+      { isError, value },
+    )
+    const debt = () => String(record.contexts[0].text({ agent }))
+
+    assert.equal(debt(), '', 'a fresh session owes nothing')
+
+    emit('write')
+    assert.match(debt(), /changed 1 file and no codex_audit has run/)
+
+    emit('edit')
+    emit('edit')
+    assert.match(debt(), /changed 3 files/)
+
+    emit('read')
+    assert.match(debt(), /changed 3 files/, 'reading does not change the debt')
+
+    emit('write', true)
+    assert.match(debt(), /changed 3 files/, 'a failed write does not count')
+
+    emit('codex_audit', false, { verdict: 'PASS', threadId: 't1' })
+    assert.equal(debt(), '', 'a pass clears the debt')
+
+    emit('write')
+    assert.match(debt(), /changed 4 files and no codex_audit/)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a rejection keeps the debt and points at the repair thread', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const agent = {}
+    const emit = (name, value) => record.handlers['tools/result'](
+      { name, agent, signal: new AbortController().signal },
+      { isError: false, value },
+    )
+    const debt = () => String(record.contexts[0].text({ agent }))
+
+    emit('write')
+    emit('codex_audit', { verdict: 'FAIL', threadId: 'abc-123' })
+    assert.match(debt(), /Codex rejected the last audit/)
+    assert.match(debt(), /thread abc-123/)
+
+    emit('edit')
+    assert.match(debt(), /Codex rejected the last audit/, 'repairing keeps the rejection open')
+
+    emit('codex_audit', { verdict: 'PASS', threadId: 'unrelated' })
+    assert.match(debt(), /Codex rejected the last audit/, 'a pass on another thread proves nothing')
+
+    emit('codex_audit', { verdict: 'PASS WITH ISSUES', threadId: 'abc-123' })
+    assert.match(debt(), /Codex rejected the last audit/, 'issues are not a pass')
+
+    emit('codex_audit', { verdict: '', complete: false })
+    assert.match(debt(), /without a usable repair plan/, 'an unreadable audit does not count')
+
+    emit('codex_audit', { verdict: 'PASS', threadId: 'abc-123' })
+    assert.equal(debt(), '', 'only a pass on the rejecting thread clears it')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('the reminder disappears when audit is switched off', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const agent = {}
+    record.handlers['tools/result'](
+      { name: 'write', agent, signal: new AbortController().signal },
+      { isError: false },
+    )
+    assert.match(String(record.contexts[0].text({ agent })), /codex_audit/)
+
+    await call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'save', patch: { audit: false } }),
+    }))
+    assert.equal(String(record.contexts[0].text({ agent })), '')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('the panel reads detected Codex facts and persists settings under the harness home', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, { model: 'seeded-by-row-config' })
+    const route = record.routes[0]
+
+    const state = await call(route, new Request(`http://127.0.0.1${ROUTE_PATH}`))
+    assert.equal(state.status, 200)
+    assert.equal(state.body.settings.model, 'seeded-by-row-config')
+    assert.equal(state.body.detected.executable.path, 'C:\\fake\\codex.exe')
+    assert.equal(state.body.detected.settingsFile, join(home, 'codex-supervisor', 'settings.json'))
+    assert.ok(Array.isArray(state.body.detected.models))
+
+    await call(route, new Request(`http://127.0.0.1${ROUTE_PATH}`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'save', patch: { model: 'gpt-6.2-astra', reasoningEffort: 'xhigh' } }),
+    }))
+    const onDisk = JSON.parse(readFileSync(join(home, 'codex-supervisor', 'settings.json'), 'utf8'))
+    assert.equal(onDisk.model, 'gpt-6.2-astra')
+    assert.equal(onDisk.reasoningEffort, 'xhigh')
+
+    // A reopened plugin reads the saved document, not the row config again.
+    const second = fakeHost()
+    await plugin.apply(second.ctx, { model: 'ignored-after-first-save' })
+    const reread = await call(second.record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`))
+    assert.equal(reread.body.settings.model, 'gpt-6.2-astra')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})

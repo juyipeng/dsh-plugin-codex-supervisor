@@ -1,0 +1,530 @@
+/**
+ * Browser half of the Codex advisor.
+ *
+ * Two seats, one form:
+ * - a compact chip in the composer toolbar (`conversation.input.left`, the seat
+ *   the mindmap plugin uses) that opens the settings as a popover anchored to
+ *   itself, so the controls sit next to the input box;
+ * - the plugin's page and row page in Settings > Plugins, which render the same
+ *   form inline for discoverability.
+ *
+ * State lives on the Host: this module stages edits locally and writes them with
+ * one authenticated `POST`.
+ * @module dsh-plugin-codex-supervisor/client
+ */
+
+window.__ModuleLoader__.load({
+  id: 'dsh-plugin-codex-supervisor',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    /** Locale namespace of this plugin's UI strings. */
+    const NS = 'codexAdvisor'
+
+    /** Host route behind the form. */
+    const ROUTE = '/api/codex-supervisor/state'
+
+    /** Bundle package name, as the slot keys require it. */
+    const PACKAGE = 'dsh-plugin-codex-supervisor'
+
+    /** Row id this form configures. */
+    const ROW_ID = 'codex-supervisor'
+
+    const EN = {
+      'loading': 'Loading…',
+      'chip.label': 'Codex Supervisor',
+      'chip.title': 'Codex Supervisor: {state}',
+      'state.on': 'on',
+      'state.off': 'off',
+      'intro': 'Codex reviews this work in two independent roles. These settings apply to every session.',
+      'supervise.label': 'Supervisor',
+      'supervise.hint': 'Sets the standard from the user\'s request before work, and gives directives instead of advice.',
+      'audit.label': 'Auditor',
+      'audit.hint': 'Checks finished work before dsh reports it done.',
+      'both.off': 'Both roles are off: the plugin adds no tools and no guidance.',
+      'model.label': 'Model',
+      'model.inherit': 'Follow Codex configuration ({model})',
+      'effort.label': 'Reasoning effort',
+      'effort.inherit': 'Follow Codex configuration ({effort})',
+      'effort.missing': 'Codex default',
+      'advanced': 'Advanced',
+      'executable.label': 'Codex executable',
+      'executable.placeholder': 'Detect on PATH',
+      'executable.hint': 'Leave empty unless detection fails.',
+      'timeout.label': 'Timeout (seconds)',
+      'save': 'Save',
+      'revert': 'Discard',
+      'saved': 'Saved',
+      'error': 'Could not save',
+      'detected': 'Executable: {path}',
+      'detectedMissing': 'Executable: not found — {error}',
+      'settingsFile': 'Stored at {file}',
+      'summary.on': '{roles} · {model} · {effort}',
+      'summary.off': 'Off',
+    }
+
+    const ZH = {
+      'loading': '加载中…',
+      'chip.label': 'Codex Supervisor',
+      'chip.title': 'Codex Supervisor: {state}',
+      'state.on': '已开启',
+      'state.off': '已关闭',
+      'intro': 'Codex 以两个互相独立的角色审查这项工作。这里的设置对所有会话生效。',
+      'supervise.label': '监督者（老师）',
+      'supervise.hint': '先按用户的原始需求定标准，给的是指令而不是建议。',
+      'audit.label': '审计员',
+      'audit.hint': '在 dsh 汇报完成之前检查成果。',
+      'both.off': '两个角色都关闭：插件不提供工具，也不占提示词。',
+      'model.label': '模型',
+      'model.inherit': '跟随 Codex 配置（{model}）',
+      'effort.label': '推理强度',
+      'effort.inherit': '跟随 Codex 配置（{effort}）',
+      'effort.missing': 'Codex 默认',
+      'advanced': '高级',
+      'executable.label': 'Codex 可执行文件',
+      'executable.placeholder': '自动在 PATH 中查找',
+      'executable.hint': '自动检测失败时才需要填写。',
+      'timeout.label': '超时（秒）',
+      'save': '保存',
+      'revert': '放弃修改',
+      'saved': '已保存',
+      'error': '保存失败',
+      'detected': '可执行文件：{path}',
+      'detectedMissing': '可执行文件：未找到 — {error}',
+      'settingsFile': '保存在 {file}',
+      'summary.on': '{roles} · {model} · {effort}',
+      'summary.off': '已关闭',
+    }
+
+    const CSS = `
+.cxa-root{display:flex;flex-direction:column;gap:10px;max-width:640px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}
+.cxa-intro{margin:0;color:var(--dsw-alias-label-tertiary)}
+.cxa-field{display:flex;flex-direction:column;gap:2px}
+.cxa-row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.cxa-label{color:var(--dsw-alias-label-primary)}
+.cxa-select,.cxa-input{min-width:240px;height:28px;box-sizing:border-box;border-radius:var(--dsw-radius-sm);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);padding:0 8px;font:inherit;font-size:13px}
+.cxa-input.cxa-narrow{min-width:110px;width:110px}
+.cxa-switch{width:38px;height:22px;flex:none;border-radius:999px;border:none;cursor:pointer;position:relative;background:var(--dsw-alias-interactive-bg-hover);transition:background .15s}
+.cxa-switch[aria-checked="true"]{background:var(--dsw-alias-button-info-fill)}
+.cxa-knob{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
+.cxa-switch[aria-checked="true"] .cxa-knob{left:19px}
+.cxa-hint{margin:0;color:var(--dsw-alias-label-tertiary);font-size:12px}
+.cxa-advanced{border-top:1px solid var(--dsw-alias-border-l1);padding-top:8px;display:flex;flex-direction:column;gap:10px}
+.cxa-advanced>summary{cursor:pointer;color:var(--dsw-alias-label-secondary);list-style:none}
+.cxa-advanced>summary::-webkit-details-marker{display:none}
+.cxa-advanced>summary::before{content:"▸ ";color:var(--dsw-alias-label-tertiary)}
+.cxa-advanced[open]>summary::before{content:"▾ "}
+.cxa-actions{display:flex;align-items:center;gap:8px;padding-top:2px}
+.cxa-button{height:28px;padding:0 14px;border-radius:var(--dsw-radius-sm);border:none;cursor:pointer;font:inherit;font-size:13px}
+.cxa-primary{background:var(--dsw-alias-button-info-fill);color:var(--dsw-alias-label-on-color)}
+.cxa-secondary{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.cxa-button:disabled{opacity:.45;cursor:default}
+.cxa-status{color:var(--dsw-alias-label-tertiary)}
+.cxa-error{color:var(--dsw-alias-state-error-primary,var(--dsw-alias-label-primary))}
+.cxa-meta{margin:0;color:var(--dsw-alias-label-tertiary);font-size:12px;word-break:break-all}
+.cxa-chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 6px 0 8px;border:1px solid transparent;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;font-size:13px;font-weight:500;white-space:nowrap;transition:background .12s,color .12s}
+.cxa-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.cxa-chip[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.cxa-chip[data-on="false"]{color:var(--dsw-alias-label-tertiary)}
+.cxa-chip-chevron{display:grid;place-items:center;flex:none;color:var(--dsw-alias-label-tertiary);transition:transform .12s}
+.cxa-chip[aria-expanded="true"] .cxa-chip-chevron{transform:rotate(180deg)}
+.cxa-pop{position:fixed;z-index:1200;box-sizing:border-box;width:min(340px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:12px;border-radius:var(--dsw-radius-lg);border:1px solid var(--dsw-alias-border-l1);background-color:var(--dsw-specific-input-major);background-image:linear-gradient(var(--dsw-specific-menu),var(--dsw-specific-menu));box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;left:anchor(left);bottom:calc(anchor(top) + 8px)}
+@supports not (position-anchor: --x){.cxa-pop{left:12px;bottom:80px}}
+.cxa-pophead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;color:var(--dsw-alias-label-primary);font-weight:500}
+.cxa-pop .cxa-select,.cxa-pop .cxa-input{min-width:0;width:100%}
+.cxa-pop .cxa-row{gap:10px}
+`
+
+    /** Fallback dictionary for a translator that is missing this namespace. */
+    const LOCAL = (() => {
+      const language = typeof navigator !== 'undefined' && typeof navigator.language === 'string'
+        ? navigator.language.toLowerCase()
+        : 'en'
+      return language.startsWith('zh') ? ZH : EN
+    })()
+
+    /**
+     * Build the translator for one seat.
+     * @param {Function|undefined} provided - the slot's bound translator.
+     * @returns {(key: string, vars?: object) => string} translator.
+     */
+    function translator(provided) {
+      return (key, vars) => {
+        let text = typeof provided === 'function' ? provided(key) : key
+        if (typeof text !== 'string' || text === key) text = LOCAL[key] ?? EN[key] ?? key
+        if (vars === undefined) return text
+        return Object.keys(vars).reduce((out, name) => out.replaceAll(`{${name}}`, String(vars[name])), text)
+      }
+    }
+
+    /**
+     * Call the Host route.
+     * @param {'GET'|'POST'} method - HTTP method.
+     * @param {object} [body] - JSON body.
+     * @returns {Promise<object>} the accepted payload.
+     */
+    async function rpc(method, body) {
+      let response
+      try {
+        response = await fetch(ROUTE, {
+          method,
+          ...body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
+        })
+      } catch (error) {
+        throw new Error(error instanceof Error ? error.message : String(error))
+      }
+      let data = null
+      try {
+        data = await response.json()
+      } catch {
+        data = null
+      }
+      if (data === null || typeof data !== 'object') throw new Error(`unexpected response (${response.status})`)
+      if (data.ok !== true) throw new Error(String(data.message ?? data.code ?? `request failed (${response.status})`))
+      return data
+    }
+
+    /**
+     * Reasoning levels to offer for the chosen model.
+     * @param {Array<object>} models - detected models.
+     * @param {string} selected - selected model, or empty to follow Codex.
+     * @param {string} inherited - Codex's configured model.
+     * @returns {string[]} effort identifiers.
+     */
+    function effortsFor(models, selected, inherited) {
+      const wanted = selected !== '' ? selected : inherited
+      const model = models.find(entry => entry.slug === wanted)
+      if (model !== undefined && model.efforts.length > 0) return model.efforts
+      const union = []
+      for (const entry of models) for (const effort of entry.efforts) if (!union.includes(effort)) union.push(effort)
+      return union.length > 0 ? union : ['low', 'medium', 'high']
+    }
+
+    /**
+     * One on/off switch.
+     * @param {boolean} checked - current state.
+     * @param {() => void} onToggle - click handler.
+     * @param {string} label - accessible label.
+     * @returns {object} React element.
+     */
+    function toggle(checked, onToggle, label) {
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': checked === true,
+        'aria-label': label,
+        className: 'cxa-switch',
+        onClick: onToggle,
+      }, h('span', { className: 'cxa-knob' }))
+    }
+
+    /**
+     * Load the Host state, stage edits, and save them.
+     * @returns {object} state, draft, save/discard helpers, and a notice.
+     */
+    function useCodexState() {
+      const [state, setState] = React.useState(null)
+      const [draft, setDraft] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState({ kind: 'idle', text: '' })
+
+      React.useEffect(() => {
+        let live = true
+        rpc('GET').then(next => {
+          if (!live) return
+          setState(next)
+          setDraft(next.settings)
+        }).catch(error => {
+          if (live) setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
+        })
+        return () => { live = false }
+      }, [])
+
+      const settings = draft ?? state?.settings ?? null
+
+      const save = () => {
+        if (settings === null) return
+        setBusy(true)
+        setNotice({ kind: 'idle', text: '' })
+        rpc('POST', { op: 'save', patch: settings }).then(next => {
+          setState(next)
+          setDraft(next.settings)
+          setNotice({ kind: 'saved', text: 'saved' })
+        }).catch(error => {
+          setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
+        }).finally(() => { setBusy(false) })
+      }
+
+      const discard = () => {
+        setDraft(state?.settings ?? null)
+        setNotice({ kind: 'idle', text: '' })
+      }
+
+      return { state, settings, busy, notice, save, discard, setDraft, setNotice }
+    }
+
+    /**
+     * Build the form body shared by every seat.
+     * @param {object} options - render inputs.
+     * @returns {object} a fragment of form rows.
+     */
+    function formFields(options) {
+      const { t, settings, detected, models, patch } = options
+      const inheritedModel = typeof detected.model === 'string' && detected.model !== '' ? detected.model : 'Codex'
+      const inheritedEffort = typeof detected.effort === 'string' && detected.effort !== '' ? detected.effort : t('effort.missing')
+      const efforts = effortsFor(models, settings.model, detected.model ?? '')
+
+      return h(React.Fragment, null,
+        h('div', { className: 'cxa-row' },
+          h('span', { className: 'cxa-label' }, t('supervise.label')),
+          toggle(settings.supervise, () => patch({ supervise: !settings.supervise }), t('supervise.label'))),
+        h('p', { className: 'cxa-hint' }, t('supervise.hint')),
+
+        h('div', { className: 'cxa-row' },
+          h('span', { className: 'cxa-label' }, t('audit.label')),
+          toggle(settings.audit, () => patch({ audit: !settings.audit }), t('audit.label'))),
+        h('p', { className: 'cxa-hint' }, t('audit.hint')),
+        settings.supervise || settings.audit ? null : h('p', { className: 'cxa-hint' }, t('both.off')),
+
+        h('div', { className: 'cxa-field' },
+          h('div', { className: 'cxa-row' }, h('span', { className: 'cxa-label' }, t('model.label')),
+            h('select', {
+              className: 'cxa-select',
+              value: settings.model,
+              onChange: event => {
+                const model = event.target.value
+                // An effort the new model does not accept would silently fall back
+                // on the Host; clear it here so the form cannot show a dead choice.
+                const compatible = settings.reasoningEffort === ''
+                  || effortsFor(models, model, detected.model ?? '').includes(settings.reasoningEffort)
+                patch(compatible ? { model } : { model, reasoningEffort: '' })
+              },
+            },
+            h('option', { value: '' }, t('model.inherit', { model: inheritedModel })),
+            models.map(model => h('option', { key: model.slug, value: model.slug }, model.displayName))))),
+
+        h('div', { className: 'cxa-field' },
+          h('div', { className: 'cxa-row' }, h('span', { className: 'cxa-label' }, t('effort.label')),
+            h('select', {
+              className: 'cxa-select',
+              value: settings.reasoningEffort,
+              onChange: event => patch({ reasoningEffort: event.target.value }),
+            },
+            h('option', { value: '' }, t('effort.inherit', { effort: inheritedEffort })),
+            efforts.map(effort => h('option', { key: effort, value: effort }, effort))))),
+
+        h('details', { className: 'cxa-advanced' },
+          h('summary', null, t('advanced')),
+          h('div', { className: 'cxa-field' },
+            h('div', { className: 'cxa-row' }, h('span', { className: 'cxa-label' }, t('executable.label')),
+              h('input', {
+                className: 'cxa-input',
+                type: 'text',
+                value: settings.executable,
+                placeholder: t('executable.placeholder'),
+                onChange: event => patch({ executable: event.target.value }),
+              })),
+            h('p', { className: 'cxa-hint' }, t('executable.hint'))),
+          h('div', { className: 'cxa-row' },
+            h('span', { className: 'cxa-label' }, t('timeout.label')),
+            h('input', {
+              className: 'cxa-input cxa-narrow',
+              type: 'number',
+              min: 5,
+              max: 1800,
+              value: Math.round(settings.timeoutMs / 1000),
+              onChange: event => {
+                const seconds = Number(event.target.value)
+                if (Number.isFinite(seconds)) patch({ timeoutMs: Math.round(seconds) * 1000 })
+              },
+            })),
+          ))
+    }
+
+    /**
+     * Save/discard row plus its status text.
+     * @param {object} options - render inputs.
+     * @returns {object} React element.
+     */
+    function formActions(options) {
+      const { t, dirty, busy, notice, onSave, onDiscard } = options
+      const text = notice.kind === 'idle' ? '' : notice.kind === 'saved' ? t('saved') : `${t('error')}: ${notice.text}`
+      return h('div', { className: 'cxa-actions' },
+        h('button', { type: 'button', className: 'cxa-button cxa-primary', disabled: !dirty || busy, onClick: onSave }, t('save')),
+        h('button', { type: 'button', className: 'cxa-button cxa-secondary', disabled: !dirty || busy, onClick: onDiscard }, t('revert')),
+        h('span', { className: notice.kind === 'error' ? 'cxa-status cxa-error' : 'cxa-status' }, text))
+    }
+
+    /**
+     * The configuration form rendered on the plugin's own pages.
+     * @param {{t?: Function, view?: 'page'|'summary'}} props - slot props.
+     * @returns {object} React element.
+     */
+    function SettingsCard(props) {
+      const t = translator(props?.t)
+      const view = props?.view ?? 'page'
+      const flow = useCodexState()
+
+      if (flow.state === null) {
+        const failed = flow.notice.kind === 'error'
+        return h('div', { className: 'cxa-root' },
+          h('style', null, CSS),
+          h('p', { className: failed ? 'cxa-meta cxa-error' : 'cxa-meta' },
+            failed ? `${t('error')}: ${flow.notice.text}` : t('loading')))
+      }
+
+      const settings = flow.settings
+      const detected = flow.state.detected ?? {}
+      const models = Array.isArray(detected.models) ? detected.models : []
+      const inheritedModel = detected.model !== undefined && detected.model !== '' ? detected.model : 'Codex'
+      const inheritedEffort = detected.effort !== undefined && detected.effort !== '' ? detected.effort : t('effort.missing')
+
+      if (view === 'summary') {
+        const roles = [settings.supervise ? t('supervise.label') : '', settings.audit ? t('audit.label') : ''].filter(Boolean).join(' + ')
+        return h('span', { className: 'cxa-meta' }, roles === ''
+          ? t('summary.off')
+          : t('summary.on', { roles, model: settings.model !== '' ? settings.model : inheritedModel, effort: settings.reasoningEffort !== '' ? settings.reasoningEffort : inheritedEffort }))
+      }
+
+      const patch = changes => flow.setDraft({ ...settings, ...changes })
+      const dirty = JSON.stringify(settings) !== JSON.stringify(flow.state.settings)
+      const executable = detected.executable ?? {}
+
+      return h('div', { className: 'cxa-root' },
+        h('style', null, CSS),
+        h('p', { className: 'cxa-intro' }, t('intro')),
+        formFields({ t, settings, detected, models, patch }),
+        formActions({
+          t,
+          dirty,
+          busy: flow.busy,
+          notice: flow.notice.kind === 'saved' ? { kind: 'saved', text: '' } : flow.notice,
+          onSave: flow.save,
+          onDiscard: flow.discard,
+        }),
+        h('p', { className: 'cxa-meta' },
+          executable.path === undefined
+            ? t('detectedMissing', { error: executable.error ?? '' })
+            : t('detected', { path: executable.path })),
+        h('p', { className: 'cxa-meta' }, t('settingsFile', { file: detected.settingsFile ?? '' })))
+    }
+
+    /**
+     * The chip beside the input box and its settings popover.
+     * @param {{t?: Function}} props - slot props.
+     * @returns {object} React element.
+     */
+    function ComposerChip(props) {
+      const t = translator(props?.t)
+      const flow = useCodexState()
+      const [open, setOpen] = React.useState(false)
+      const anchorId = `--cxa-${React.useId().replaceAll(':', '')}`
+      const rootRef = React.useRef(null)
+      const panelRef = React.useRef(null)
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        const onPointer = event => {
+          if (rootRef.current?.contains(event.target) === true) return
+          if (panelRef.current?.contains(event.target) === true) return
+          setOpen(false)
+        }
+        const onKey = event => { if (event.key === 'Escape') setOpen(false) }
+        document.addEventListener('pointerdown', onPointer, true)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('pointerdown', onPointer, true)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [open])
+
+      const accepted = flow.state?.settings ?? null
+      const settings = flow.settings ?? accepted
+      // The chip reflects accepted settings, never a staged draft: it must not
+      // look enabled because someone moved a switch they have not saved.
+      const activeRoles = accepted === null
+        ? ''
+        : [accepted.supervise ? t('supervise.label') : '', accepted.audit ? t('audit.label') : ''].filter(Boolean).join(' + ')
+      const enabled = activeRoles !== ''
+      const detected = flow.state?.detected ?? {}
+      const models = Array.isArray(detected.models) ? detected.models : []
+
+      const chip = h('button', {
+        type: 'button',
+        className: 'cxa-chip',
+        'data-on': enabled === true,
+        'aria-haspopup': 'dialog',
+        'aria-expanded': open,
+        title: t('chip.title', { state: enabled ? activeRoles : t('state.off') }),
+        onClick: () => setOpen(value => !value),
+      },
+      h('span', null, t('chip.label')),
+      h('span', { className: 'cxa-chip-chevron', 'aria-hidden': true },
+        h('svg', { viewBox: '0 0 10 10', width: 10, height: 10, fill: 'none' },
+          h('path', {
+            d: 'M2 3.6l3 3 3-3',
+            stroke: 'currentColor', 'stroke-width': 1.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+          }))))
+
+      if (!open) {
+        return h('span', { ref: rootRef, style: { anchorName: anchorId, display: 'inline-flex' } }, h('style', null, CSS), chip)
+      }
+
+      const patch = changes => flow.setDraft({ ...settings, ...changes })
+      const dirty = accepted !== null && JSON.stringify(settings) !== JSON.stringify(accepted)
+
+      return h('span', { ref: rootRef, style: { anchorName: anchorId, display: 'inline-flex' } },
+        h('style', null, CSS),
+        chip,
+        h('div', {
+          ref: panelRef,
+          className: 'cxa-pop',
+          style: { positionAnchor: anchorId },
+          role: 'dialog',
+          'aria-label': t('chip.label'),
+        },
+        h('div', { className: 'cxa-pophead' }, h('span', null, t('chip.label'))),
+        settings === null
+          ? h('p', { className: 'cxa-meta' }, t('loading'))
+          : h(React.Fragment, null,
+            formFields({ t, settings, detected, models, patch }),
+            formActions({
+              t,
+              dirty,
+              busy: flow.busy,
+              notice: flow.notice.kind === 'saved' ? { kind: 'saved', text: '' } : flow.notice,
+              onSave: flow.save,
+              onDiscard: flow.discard,
+            }))))
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.inject(['locale'], localeCtx => {
+          localeCtx.effect(
+            () => localeCtx.locale.register(NS, { en: EN, zh: ZH }),
+            'codex-supervisor: dictionaries',
+          )
+        })
+        // The seat beside the input box, where the mindmap plugin puts its button.
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'codex-supervisor',
+          order: 62,
+          locale: NS,
+        }, ComposerChip))
+
+        // The same form inline on the plugin's page and its row page.
+        const offer = (name, key) => ctx.slots.inject(name, () => ctx.slots.register({
+          name,
+          key,
+          locale: NS,
+        }, SettingsCard))
+        offer('plugins.bundle.config', PACKAGE)
+        offer('plugins.row.config', `${PACKAGE}#${ROW_ID}`)
+      },
+    }
+  },
+})

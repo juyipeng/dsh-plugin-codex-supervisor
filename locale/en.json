@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Codex supervisor and auditor",
+    "description": "Codex as supervisor and auditor for dsh. codex_supervise puts a stretch of work under supervision: Codex derives the acceptance checks from what you actually asked for, then approves the approach, orders changes, or rejects it. codex_audit checks finished work before dsh reports it done, testing each claim as VERIFIED, CONTRADICTED, or UNVERIFIED and returning findings by severity with a PASS / PASS WITH ISSUES / FAIL verdict. Unlike an ordinary second opinion, neither role relies on a brief written by the model under test: the harness reads the original user requests verbatim from the session log, records the tool calls and raw results that actually ran, and observes the git diff, while dsh's own account is labeled unverified and treated as a claim to check. Codex may also read the repository and run read-only commands itself. A Codex chip beside the input box carries two independent switches, Supervisor and Auditor, plus the model, the reasoning effort and the timeout; the same form is on the plugin's page in Settings > Plugins. Either role can be on alone, both together, or neither: the prompt guidance follows the switches, and with both off the plugin adds no tool and no prompt text at all. Changes apply on the next turn without a restart.",
+    "detail": "docs/DETAIL.md"
+  }
+}

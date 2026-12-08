@@ -1,0 +1,109 @@
+# Codex supervisor and auditor
+
+DSH is good at doing the work and is not a reliable judge of its own work. This plugin gives it two ways to be held to account by a different model — OpenAI Codex, running locally through the `codex` CLI:
+
+- **`codex_supervise`** — before or during work: Codex derives the acceptance checks from what the user actually asked for, then approves the approach, orders changes, or rejects it.
+- **`codex_audit`** — before the work is called finished: Codex checks the result and reports what is broken, claim by claim, with a verdict and a repair plan.
+
+## Install
+
+The Codex CLI must be installed and signed in for the same user (`npm install -g @openai/codex`, then `codex login`). Then install this bundle and add it to a profile from **Settings → Plugins → Add plugin** using the package name `dsh-plugin-codex-supervisor`. No configuration is required to start: both roles are on, and the CLI is discovered on `PATH`.
+
+If the Codex executable is not on `PATH` — a common case on Windows with a portable install — set its full path under **Advanced → Codex executable**.
+
+## The problem this solves
+
+An earlier version of this plugin had the working agent write a self-contained brief: situation, question, options, constraints, evidence. It looked rigorous and was not independent. The brief was authored by the same model that might be wrong, so Codex inherited its misconceptions — and the instruction to "state your assumptions" cannot help, because a model cannot see which of its own beliefs are false.
+
+The fix is structural, not rhetorical. **The harness collects the evidence, and the agent's account is only a claim to test.**
+
+| Part of the record | Who produced it | How Codex must treat it |
+|---|---|---|
+| Original user requests | the human, read verbatim from the session log | the authority on intent; never replaced by the agent's summary |
+| Workspace observation | git, run by the harness (`status`, `diff --stat`, `diff HEAD`) | fact; the agent cannot edit it |
+| Agent activity | the harness's record of tool calls and raw results | what actually ran |
+| What the agent says | the working agent | **unverified** — a claim to check, not context to adopt |
+
+Codex is also told it may read files under the session directory and run read-only commands itself (`git diff`, tests, grep), which is the only way to check a claim the agent made about code.
+
+If the session log holds no human request, the record says so explicitly and Codex is told to report that intent could not be established rather than filling the gap from the agent's account.
+
+## Supervision
+
+`phase` selects the job:
+
+- `plan` — nothing is built yet; decide how it should be done.
+- `review` — a plan or partial work exists; judge it (default).
+- `unblock` — the agent is stuck; diagnose the obstacle before proposing a way through.
+
+The answer must contain: what the user actually asked for (including any part of the agent's framing Codex rejects), numbered acceptance checks derived from the request and the repository, a one-line judgment (`APPROVED` / `CHANGES REQUIRED` / `WRONG APPROACH`), executable directives, the traps this work is likely to hit, and what could not be verified.
+
+## Audit
+
+The auditor is told its job is to find what is wrong, not to confirm what is right, and that passing tests are not evidence that the request was met. It reports:
+
+- scope and method — what it inspected and which commands it ran;
+- a status for each claim: `VERIFIED`, `CONTRADICTED`, or `UNVERIFIED`, with evidence;
+- findings ordered by severity, each with the exact fix rather than only the defect;
+- the acceptance checks derived from the user's request and whether they pass;
+- a one-line verdict: `PASS`, `PASS WITH ISSUES`, or `FAIL`, plus the single most important next action;
+- **a repair plan**, required for any verdict other than `PASS`: the ordered steps that would flip it, smallest and most certain first, each naming the finding it closes and the check that proves it closed;
+- the gaps nobody has checked.
+
+A rejection is a task list, not a stop sign. The plugin tells the agent to work the repair plan rather than come back for another opinion, and a re-audit checks the steps that plan closed instead of restating the original findings. When the auditor cannot name a concrete fix, it has to say which evidence or decision is missing instead of only blocking.
+
+## Continuing a consultation
+
+Every result carries a `thread` id. Passing it back continues the same Codex session with its earlier reasoning intact — useful when Codex asked for material it did not have, or when a supervision spans several turns.
+
+## The panel
+
+A **Codex Supervisor** chip sits in the composer toolbar beside the input box, in the same seat the mindmap plugin's button uses. The visible label names the function rather than the product, and the chevron marks it expandable. There is deliberately no icon and no letter badge: at this height a word is read faster than a glyph, and a legend like "S/A" has to be learned before it means anything. Which roles are on is shown by the two switches inside the popover, and the chip dims when both are off. It reads accepted settings, never an unsaved draft. The same form renders on the plugin's page in **Settings → Plugins**, and behind that row's **Configure**.
+
+| Control | Effect |
+|---|---|
+| Supervisor | Adds `codex_supervise` and the guidance for it. Its own switch. |
+| Auditor | Adds `codex_audit` and the guidance for it. Its own switch. |
+| Model | Follow Codex's own configuration, or pin one of the models its catalog advertises. |
+| Reasoning effort | Follow Codex, or pin one of the levels the chosen model accepts. |
+| Codex executable | Leave empty to detect the CLI on `PATH`. |
+| Timeout | Deadline for one call, in seconds. |
+
+The two roles are independent: either one alone, both, or neither. The guidance follows the switches — one role on injects that role's instructions, both on injects a single combined instruction, and both off injects nothing at all, so the plugin leaves no trace in the prompt and no tool in the toolset. The chip stays visible in that state only because it is how you turn a role back on.
+
+## When it fires
+
+The guidance is a checklist, not a judgment call:
+
+- **Supervision** is due before the first edit of a multi-file task; when a public interface, a stored schema or migration, an auth or permission rule, a dependency list, or a build/release script is touched; when a step cannot be undone by reverting files — migrating data, deleting anything, publishing, sending, or installing globally; when the user approves a plan ("do it", "go ahead"); after the same fix has already failed twice; and whenever a session has not been supervised yet and the task is not a one-liner.
+- **Audit** is due at the moment a change is about to be reported as done, and before any commit, push, release or handoff.
+
+A static paragraph loses to completion bias — by the time the agent is writing "done", the instruction is far away and the transaction already feels finished. So the plugin also watches the activity itself: once a file is changed, an `audit-debt` context stays in front of the model ("this turn has changed N files and no codex_audit has run since") until an audit clears it. Failed writes do not count, reads do not count, and with the auditor switched off nothing is injected.
+
+Changes take effect on the next turn; no restart and no new session are needed.
+
+## Requirements
+
+The `codex` CLI must be installed and authenticated for the current user, typically `npm install -g @openai/codex` then `codex login`. The plugin reads Codex's own configuration, so the model and provider Codex is already configured for are what a call uses. On Windows an npm install provides a `codex.cmd` launcher that cannot be started without a shell; the plugin resolves the native `codex.exe` beside it.
+
+## Limits
+
+- Both roles run read-only (`-s read-only`, `approval_policy="never"`): Codex can read and run read-only commands, and cannot modify the workspace or block on a prompt.
+- Each call is one Codex request and costs the user time and money. The guidance tells the agent not to spend one on routine work.
+- The evidence is bounded: the original request plus the most recent human requests, the last ten tool calls, the last eight tool results, and a diff cap. Every truncation is counted and stated in the record.
+- A forked session inherits its parent's request, and a human answer to a clarification question counts as a request too.
+- Codex sees the session as recorded events, not the agent's private reasoning.
+- A non-repository workspace yields no diff, and a failed git command is reported as unavailable rather than shown as empty; the record says so instead of pretending otherwise.
+- Codex always runs in the session directory and can read it. That is deliberate: a claim about code can only be checked in the code, so there is no switch to turn it off.
+
+## Files
+
+- `index.js` — the two roles, their prompt guidance, and the panel wiring
+- `client.js` — the composer chip, the settings popover, and the settings-page form
+- `lib/evidence.js` — session-log extraction, git observation, quoted files
+- `lib/roles.js` — the supervisor and auditor prompts
+- `lib/codex.js` — executable resolution, arguments, process run, event parsing
+- `lib/settings.js` — the durable settings document
+- `lib/catalog.js` — the Codex model and reasoning-level catalog
+- `lib/panel-route.js` — the panel's authenticated transport
+- `tests/` — unit tests for every library

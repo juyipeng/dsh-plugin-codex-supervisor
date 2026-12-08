@@ -1,0 +1,184 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  blocksToText, clamp, loadEvidence, parseLineRange, readTranscript, readWorkspaceFacts, runCapture,
+} from '../lib/evidence.js'
+
+/**
+ * Build one session event.
+ * @param {string} type - event type.
+ * @param {object} data - payload.
+ * @returns {object} the event.
+ */
+function event(type, data) {
+  return { type, data }
+}
+
+/**
+ * A subprocess stand-in keyed by joined argv.
+ * @param {Record<string, {text?: string, exitCode?: number, error?: string}>} responses - canned outputs.
+ * @returns {object} the fake service.
+ */
+function fakeSubprocess(responses) {
+  return {
+    spawn(spec) {
+      const key = spec.argv.join(' ')
+      const canned = responses[key] ?? { text: '', exitCode: 1 }
+      const reader = text => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) })
+      return {
+        done: Promise.resolve({ exitCode: canned.exitCode ?? 0, signal: null }),
+        stdin: undefined,
+        control: undefined,
+        collected: { stdout: reader(canned.text ?? ''), stderr: reader(canned.error ?? '') },
+        terminate() {},
+        waitForExit() { return Promise.resolve() },
+      }
+    },
+  }
+}
+
+test('blocksToText keeps only text blocks', () => {
+  assert.equal(blocksToText([{ type: 'text', text: 'a' }, { type: 'image' }]), 'a')
+  assert.equal(blocksToText([{ type: 'reasoning', text: 'private' }, { type: 'text', text: 'public' }]), 'public')
+  assert.equal(blocksToText([{ type: 'tool-call', toolCallId: 'x' }]), '', 'a tool-only turn is not a statement')
+  assert.equal(blocksToText('plain'), 'plain')
+  assert.equal(blocksToText(undefined), '')
+})
+
+test('clamp keeps the tail and says how much it dropped', () => {
+  assert.equal(clamp('short', 10), 'short')
+  const clamped = clamp('0123456789abcdef', 4)
+  assert.match(clamped, /12 characters omitted/)
+  assert.ok(clamped.endsWith('cdef'))
+})
+
+test('readTranscript separates human requests from everything else', () => {
+  const transcript = readTranscript([
+    event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please add a retry' }] }),
+    event('user/message', { source: { kind: 'time-context' }, content: [{ type: 'text', text: 'Time sampled while preparing turn 1' }] }),
+    event('user/message', { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'Current working directory' }] }),
+    event('assistant/message', { message: { content: [{ type: 'reasoning', text: 'thinking hard' }, { type: 'text', text: 'I will add a retry loop.' }] } }),
+    event('tool/call', { name: 'read', arguments: '{"path":"a.js"}' }),
+    event('tool/result', { message: { content: [{ type: 'text', text: 'file body' }] } }),
+  ])
+  assert.deepEqual(transcript.requests, ['Please add a retry'])
+  assert.deepEqual(transcript.claims, ['I will add a retry loop.'], 'private reasoning is not an agent claim')
+  assert.equal(transcript.calls.length, 1)
+  assert.match(transcript.calls[0], /^read /)
+  assert.deepEqual(transcript.results, ['file body'])
+})
+
+test('readTranscript keeps the original request and reports what it dropped', () => {
+  const events = []
+  for (let index = 0; index < 6; index++) {
+    events.push(event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: `request ${index}` }] }))
+  }
+  const transcript = readTranscript(events, { requests: 3 })
+  assert.deepEqual(transcript.requests, ['request 0', 'request 4', 'request 5'])
+  assert.equal(transcript.omittedRequests, 3)
+})
+
+test('a session without a human request produces an empty request list', () => {
+  const transcript = readTranscript([event('assistant/message', { message: { content: [{ type: 'text', text: 'hello' }] } })])
+  assert.deepEqual(transcript.requests, [])
+  assert.equal(transcript.omittedRequests, 0)
+  assert.equal(transcript.available, true)
+})
+
+test('an unreadable log is unavailable, not silently empty', () => {
+  const transcript = readTranscript(undefined)
+  assert.equal(transcript.available, false)
+  assert.deepEqual(transcript.requests, [])
+})
+
+test('truncated activity is counted so the reviewer knows it is an excerpt', () => {
+  const events = []
+  for (let index = 0; index < 12; index++) events.push(event('tool/call', { name: 'read', arguments: `{"i":${index}}` }))
+  for (let index = 0; index < 9; index++) events.push(event('tool/result', { message: { content: [{ type: 'text', text: `r${index}` }] } }))
+  const transcript = readTranscript(events)
+  assert.equal(transcript.calls.length, 10)
+  assert.equal(transcript.omittedCalls, 2)
+  assert.equal(transcript.results.length, 8)
+  assert.equal(transcript.omittedResults, 1)
+})
+
+test('readWorkspaceFacts reports a non-repository honestly', async () => {
+  const facts = await readWorkspaceFacts({
+    subprocess: fakeSubprocess({ 'git rev-parse --is-inside-work-tree': { text: 'fatal: not a git repository', exitCode: 128 } }),
+    cwd: 'C:\\work',
+  })
+  assert.equal(facts.repo, false)
+  assert.match(facts.note, /not a git repository|not a repository/)
+})
+
+test('readWorkspaceFacts collects status, stat and diff', async () => {
+  const facts = await readWorkspaceFacts({
+    subprocess: fakeSubprocess({
+      'git rev-parse --is-inside-work-tree': { text: 'true' },
+      'git status --porcelain=v1 -uall': { text: ' M src/a.js' },
+      'git --no-pager diff HEAD --stat': { text: ' src/a.js | 2 +-' },
+      'git --no-pager diff HEAD': { text: 'diff --git a/src/a.js b/src/a.js' },
+    }),
+    cwd: 'C:\\work',
+  })
+  assert.equal(facts.repo, true)
+  assert.equal(facts.status, 'M src/a.js')
+  assert.match(facts.diffStat, /src\/a\.js/)
+  assert.match(facts.diff, /diff --git/)
+  assert.equal(facts.note, undefined)
+})
+
+test('an oversized diff is truncated with a note', async () => {
+  const facts = await readWorkspaceFacts({
+    subprocess: fakeSubprocess({
+      'git rev-parse --is-inside-work-tree': { text: 'true' },
+      'git --no-pager diff HEAD': { text: 'x'.repeat(500) },
+    }),
+    cwd: 'C:\\work',
+    maxDiffChars: 100,
+  })
+  assert.match(facts.note, /truncated/)
+  assert.match(facts.diff, /characters omitted/)
+  assert.ok(facts.diff.endsWith('x'.repeat(50)), 'the retained tail is the most recent part of the diff')
+})
+
+test('runCapture reports a failed command without throwing', async () => {
+  const failed = await runCapture(fakeSubprocess({ 'git status': { text: '', exitCode: 1, error: 'boom' } }), ['git', 'status'], 'C:\\work')
+  assert.equal(failed.ok, false)
+  assert.equal(failed.error, 'boom')
+})
+
+test('parseLineRange accepts an open end and clamps to the file', () => {
+  assert.deepEqual(parseLineRange('40-90', 200), { firstLine: 40, lastLine: 90 })
+  assert.deepEqual(parseLineRange('40-', 60), { firstLine: 40, lastLine: 60 })
+  assert.deepEqual(parseLineRange('40', 60), { firstLine: 40, lastLine: 60 })
+  assert.equal(parseLineRange(undefined, 60), undefined)
+  assert.throws(() => parseLineRange('ninety', 60), /must look like/)
+})
+
+test('loadEvidence reads a range, reports a missing file, and honors the budget', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-supervisor-evidence-'))
+  try {
+    writeFileSync(join(dir, 'sample.js'), ['line one', 'line two', 'line three', 'line four'].join('\n'))
+    writeFileSync(join(dir, 'blob.bin'), Buffer.from([0x41, 0x00, 0x42]))
+    const blocks = await loadEvidence(
+      [{ path: 'sample.js', lines: '2-3', why: 'middle' }, { path: 'nope.js' }, { path: 'blob.bin' }],
+      dir,
+      { maxFileChars: 1_000, maxTotalChars: 1_000 },
+    )
+    assert.equal(blocks[0].text, 'line two\nline three')
+    assert.equal(blocks[0].firstLine, 2)
+    assert.equal(blocks[0].why, 'middle')
+    assert.match(blocks[1].error, /cannot read/)
+    assert.equal(blocks[2].error, 'binary file')
+
+    const clipped = await loadEvidence([{ path: 'sample.js' }], dir, { maxFileChars: 8, maxTotalChars: 1_000 })
+    assert.equal(clipped[0].truncated, true)
+    assert.equal(clipped[0].text.length, 8)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

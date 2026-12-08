@@ -1,0 +1,128 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DEFAULTS, SettingsStore, normalizeSettings, resolveHarnessHome } from '../lib/settings.js'
+
+test('normalizeSettings keeps accepted values and drops unknown keys', () => {
+  const settings = normalizeSettings({
+    supervise: false,
+    audit: false,
+    model: '  gpt-6.2-sol ',
+    reasoningEffort: 'high',
+    executable: ' C:\\codex.exe ',
+    timeoutMs: 12_000,
+    surprise: 'ignored',
+    maxFileChars: 5,
+  })
+  assert.deepEqual(settings, {
+    supervise: false,
+    audit: false,
+    model: 'gpt-6.2-sol',
+    reasoningEffort: 'high',
+    executable: 'C:\\codex.exe',
+    timeoutMs: 12_000,
+  })
+  assert.equal(Object.hasOwn(settings, 'surprise'), false)
+})
+
+test('normalizeSettings clamps numeric settings and ignores wrong types', () => {
+  assert.equal(normalizeSettings({ timeoutMs: 12 }).timeoutMs, 5_000)
+  assert.equal(normalizeSettings({ timeoutMs: 10 }).timeoutMs, 5_000)
+  assert.equal(normalizeSettings({ timeoutMs: 9_999_999 }).timeoutMs, 1_800_000)
+  assert.equal(normalizeSettings({ timeoutMs: Number.NaN }).timeoutMs, DEFAULTS.timeoutMs)
+  assert.equal(normalizeSettings({ supervise: 'yes' }).supervise, DEFAULTS.supervise)
+  assert.deepEqual(normalizeSettings(null), DEFAULTS)
+})
+
+test('a store without a document answers with the defaults it was seeded with', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-supervisor-settings-'))
+  try {
+    const store = new SettingsStore(dir, { ...DEFAULTS, model: 'seeded-model' })
+    assert.equal(store.current().model, 'seeded-model')
+    const loaded = await store.load()
+    assert.equal(loaded.model, 'seeded-model')
+    assert.equal(loaded.supervise, true)
+    assert.equal(store.file, join(dir, 'settings.json'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('saving merges one patch, persists it, and is readable again', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-supervisor-settings-'))
+  try {
+    const store = new SettingsStore(dir)
+    await store.load()
+    const saved = await store.save({ supervise: false, reasoningEffort: 'xhigh' })
+    assert.equal(saved.supervise, false)
+    assert.equal(saved.reasoningEffort, 'xhigh')
+    assert.equal(saved.timeoutMs, DEFAULTS.timeoutMs)
+
+    const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+    assert.deepEqual(onDisk, saved)
+
+    const reopened = new SettingsStore(dir)
+    assert.deepEqual(await reopened.load(), saved)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('an unreadable document falls back instead of failing the plugin', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-supervisor-settings-'))
+  try {
+    writeFileSync(join(dir, 'settings.json'), '{ not json')
+    const store = new SettingsStore(dir)
+    const loaded = await store.load()
+    assert.equal(loaded.supervise, DEFAULTS.supervise)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('concurrent saves are serialized and the last one wins', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-supervisor-settings-'))
+  try {
+    const store = new SettingsStore(dir)
+    await store.load()
+    await Promise.all([
+      store.save({ model: 'a' }),
+      store.save({ model: 'b' }),
+      store.save({ reasoningEffort: 'max' }),
+    ])
+    const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+    assert.equal(onDisk.model, 'b')
+    assert.equal(onDisk.reasoningEffort, 'max')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the harness home honors DSH_HOME and falls back to ~/.dsh', () => {
+  const previous = process.env.DSH_HOME
+  try {
+    process.env.DSH_HOME = 'C:\\custom-home'
+    assert.equal(resolveHarnessHome(), 'C:\\custom-home')
+    process.env.DSH_HOME = '   '
+    assert.match(resolveHarnessHome(), /\.dsh$/)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+})
+
+test('a save creates its directory', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-supervisor-settings-'))
+  try {
+    const nested = join(dir, 'codex-supervisor')
+    mkdirSync(nested)
+    const store = new SettingsStore(join(nested, 'deeper'))
+    await store.load()
+    await store.save({ supervise: false })
+    assert.equal(JSON.parse(readFileSync(join(nested, 'deeper', 'settings.json'), 'utf8')).supervise, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

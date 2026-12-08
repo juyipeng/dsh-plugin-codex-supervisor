@@ -1,0 +1,554 @@
+/**
+ * DeepSeek Harness host plugin: Codex as supervisor and auditor.
+ *
+ * DSH's working model is strong at execution and weak at judging its own work,
+ * so this plugin gives it two disciplined ways to be checked by a different
+ * model: `codex_supervise` sets the standard before or during work, and
+ * `codex_audit` inspects the result afterwards.
+ *
+ * Both roles are fed evidence the harness collects itself — the original human
+ * requests from the session log, what actually ran, and the git diff — because an
+ * "independent" judgment written entirely by the agent under test is not
+ * independent. The agent's own account is labeled unverified and is only a claim
+ * to test.
+ * @module dsh-plugin-codex-supervisor
+ */
+
+import { join } from 'node:path'
+import { detectCodexModels } from './lib/catalog.js'
+import { locateCodex, runConsult } from './lib/codex.js'
+import { LIMITS, loadEvidence, readTranscript, readWorkspaceFacts } from './lib/evidence.js'
+import { createPanelRoute, ROUTE_PATH } from './lib/panel-route.js'
+import { buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from './lib/roles.js'
+import { SettingsStore, resolveHarnessHome } from './lib/settings.js'
+
+/** Loader entry identity. */
+export const name = 'codex-supervisor'
+
+/** Required services: tool and prompt registries, process execution, session directory. */
+export const inject = ['tools', 'systemPrompt', 'subprocess', 'workingDirectory']
+
+/** Placement beside the other tool guidance sections (TOOL_*: 1000–3000). */
+const PROMPT_ORDER = 3060
+
+/** Verdict words each role is asked to lead with. */
+const SUPERVISE_VERDICTS = ['WRONG APPROACH', 'CHANGES REQUIRED', 'APPROVED']
+const AUDIT_VERDICTS = ['PASS WITH ISSUES', 'PASS', 'FAIL']
+
+/** Config defaults; the plugin works with no configuration at all. */
+const DEFAULTS = {
+  supervise: true,
+  audit: true,
+  executable: '',
+  model: '',
+  reasoningEffort: '',
+  timeoutMs: 600_000,
+  maxFileChars: LIMITS.fileChars,
+  maxTotalEvidenceChars: LIMITS.totalFileChars,
+}
+
+/** Opening shared by every combination of roles. */
+const POLICY_HEAD = `## Codex review
+
+Codex reviews this work independently: it can read the repository, and it directs or checks rather
+than advises. It sees only what the harness collects — the user's original requests from the session
+log, the tool calls and results that really ran, and the git diff — so do not narrate the task. What
+you write is labeled unverified; make it claim-shaped.
+
+Normal budget is one supervision and one audit per substantial task. A redundant call costs a minute;
+skipping one is how a wrong decision reaches the user.`
+
+/** Added when supervision is on. */
+const POLICY_SUPERVISE = `\`codex_supervise\` — before the work, and whenever you are stuck. Any one of these is enough:
+
+- more than one file will change and nothing has been edited yet in this task;
+- a public interface, a stored schema or migration, an auth or permission rule, a dependency list, or
+  a build/release script is touched;
+- the step cannot be undone by reverting files: migrating data, deleting anything, publishing,
+  sending, or installing globally;
+- the user approved a plan ("do it", "go ahead", "按这个做");
+- the same fix has already failed twice;
+- a consequential conclusion is about to be stated, even when no file changes — an architecture
+  verdict, a root-cause claim, a research conclusion;
+- this session has not been supervised yet and the task is not a one-liner.`
+
+/** Added when audit is on. */
+const POLICY_AUDIT = `\`codex_audit\` — at the moment you are about to write "done", "fixed", "working" or "should now", and
+before any commit, push, release or handoff. Also when the user's request states an acceptance
+criterion you are claiming to meet.`
+
+/** Closing shared by every combination of roles. */
+const POLICY_TAIL = `If you decide not to call one of them, say so and why when you report the result; silence is not a
+choice. Follow what Codex tells you, or tell the user why you are not.`
+
+/**
+ * Prompt guidance for the roles that are currently on.
+ *
+ * One section covers every combination, so enabling both reads as a single
+ * instruction rather than two pasted paragraphs, and turning both off removes
+ * the section entirely.
+ * @param {{supervise: boolean, audit: boolean}} active - accepted settings.
+ * @returns {string} the guidance, or an empty string when no role is on.
+ */
+function policyText(active) {
+  if (!active.supervise && !active.audit) return ''
+  const parts = [POLICY_HEAD]
+  if (active.supervise) parts.push(POLICY_SUPERVISE)
+  if (active.audit) parts.push(POLICY_AUDIT)
+  parts.push(POLICY_TAIL)
+  return parts.join('\n\n')
+}
+
+const SUPERVISE_DESCRIPTION = [
+  'Put this work under Codex supervision: it derives the acceptance checks from the user\'s actual request, then approves the approach, orders changes, or rejects it.',
+  '',
+  'Call it before a consequential stretch of work you cannot cheaply undo (architecture, data model, migrations, permissions, anything the user is about to approve), and when you are stuck.',
+  '',
+  'You do not write the evidence. The harness reads the original user requests from the session log, the tool activity that actually ran, and the git diff; Codex may also read the repository itself. What you supply is your own account, and it is labeled unverified because you cannot see which of your beliefs are false. So:',
+  '- `goal` is what you think you are achieving. Codex checks it against the user\'s words.',
+  '- `plan` is what you intend to do, or what is blocking you.',
+  '- `claims` are the specific beliefs the plan depends on, especially ones that would change everything if false. They get tested.',
+  '- `constraints` are limits you believe are binding; Codex will challenge one that contradicts the request.',
+  '',
+  'Returns directives to follow, plus the checks that will decide whether the work is accepted. Pass `thread` from a result to continue the same supervision.',
+].join('\n')
+
+const AUDIT_DESCRIPTION = [
+  'Have Codex audit finished work against what the user actually asked for, and report what is broken before you tell the user it is done.',
+  '',
+  'It receives the original user requests, the tool activity that ran, and the git diff, and it may run read-only commands itself. It does not trust your summary: `claimedOutcome` is labeled unverified, and `claims` are tested one by one as VERIFIED, CONTRADICTED, or UNVERIFIED.',
+  '',
+  'Use it before reporting a consequential change as complete or fixed. Do not use it for routine edits that need no judgment: each audit costs the user time and money.',
+  '',
+  'Returns findings ordered by severity with a fix for each, the acceptance checks it derived, a verdict, a repair plan that would flip a failing verdict, and the gaps nobody has checked yet. A FAIL is the next task, not a stop sign: work the repair plan instead of asking for another opinion.',
+].join('\n')
+
+const FILE_PARAMETER = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['path'],
+    properties: {
+      path: { type: 'string', description: 'Workspace-relative or absolute path.' },
+      lines: { type: 'string', description: 'Range to quote, such as "40-90". Omit to quote the whole file.' },
+      why: { type: 'string', description: 'What Codex should look at in this file.' },
+    },
+  },
+  description: 'Files quoted verbatim into the record. Prefer pointing Codex at paths: it can read them itself.',
+}
+
+const SUPERVISE_PARAMETERS = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['goal'],
+  properties: {
+    goal: {
+      type: 'string',
+      description: 'What you are trying to achieve, in your own words. Labeled unverified: Codex compares it with the original user request.',
+    },
+    phase: {
+      type: 'string',
+      enum: ['plan', 'review', 'unblock'],
+      description: 'plan: nothing is built yet and Codex should decide how. review: a plan or partial work exists and Codex should judge it (default). unblock: you are stuck and Codex should diagnose the obstacle.',
+    },
+    plan: {
+      type: 'string',
+      description: 'The plan, the partial work, or — for unblock — what you tried and where it failed.',
+    },
+    claims: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Specific beliefs the plan depends on, especially ones that would change the approach if false. Codex tests these.',
+    },
+    constraints: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Limits you believe are binding. Codex will name any that contradicts the user request.',
+    },
+    files: FILE_PARAMETER,
+    thread: { type: 'string', description: 'Thread id from an earlier result, to continue that supervision.' },
+  },
+}
+
+const AUDIT_PARAMETERS = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['goal', 'claimedOutcome'],
+  properties: {
+    goal: {
+      type: 'string',
+      description: 'What the work was supposed to achieve. Labeled unverified: Codex checks it against the original user request.',
+    },
+    claimedOutcome: {
+      type: 'string',
+      description: 'What you say you did and what you claim is now true. This is the thing being audited.',
+    },
+    claims: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Assertions to verify one by one. State them so they can be shown true or false, for example "the retry is bounded by maxRetries".',
+    },
+    verification: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'What you already ran to verify it, such as a test command and its result. Codex will not take these on trust.',
+    },
+    scope: { type: 'string', description: 'Paths or areas the audit should focus on.' },
+    files: FILE_PARAMETER,
+    thread: { type: 'string', description: 'Thread id from an earlier result, to continue that audit.' },
+  },
+}
+
+const RESULT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['answer', 'verdict', 'threadId', 'durationMs', 'model', 'sources'],
+  properties: {
+    answer: { type: 'string', description: "Codex's answer in markdown." },
+    verdict: { type: 'string', description: 'The verdict word Codex led with.' },
+    threadId: { type: 'string', description: 'Thread id to continue this supervision or audit.' },
+    durationMs: { type: 'integer', description: 'Wall-clock duration.' },
+    model: { type: 'string', description: 'Model override that was requested, or empty when Codex used its own default.' },
+    sources: { type: 'string', description: 'What evidence the harness actually collected for this call.' },
+    repairPlan: { type: 'string', description: 'The ordered repair steps, when the audit rejected the work.' },
+    complete: { type: 'boolean', description: 'False when a rejecting audit came back without a usable repair plan.' },
+  },
+}
+
+/**
+ * Normalize raw patch config onto the defaults.
+ * @param {unknown} raw - the row's config object.
+ * @returns {typeof DEFAULTS} complete configuration.
+ */
+function normalizeConfig(raw) {
+  const config = { ...DEFAULTS }
+  if (raw === null || typeof raw !== 'object') return config
+  for (const key of ['executable', 'model', 'reasoningEffort']) {
+    if (typeof raw[key] === 'string') config[key] = raw[key].trim()
+  }
+  for (const key of ['timeoutMs', 'maxFileChars', 'maxTotalEvidenceChars']) {
+    if (typeof raw[key] === 'number' && Number.isFinite(raw[key])) config[key] = Math.floor(raw[key])
+  }
+  for (const key of ['supervise', 'audit']) {
+    if (typeof raw[key] === 'boolean') config[key] = raw[key]
+  }
+  config.timeoutMs = Math.min(Math.max(config.timeoutMs, 5_000), 1_800_000)
+  config.maxFileChars = Math.min(Math.max(config.maxFileChars, 1_000), 400_000)
+  config.maxTotalEvidenceChars = Math.min(Math.max(config.maxTotalEvidenceChars, 1_000), 800_000)
+  return config
+}
+
+/**
+ * Resolve the directory Codex is pointed at.
+ * @param {object} ctx - host plugin context.
+ * @param {object} agent - calling agent.
+ * @param {AbortSignal} signal - caller cancellation.
+ * @returns {Promise<string>} absolute directory.
+ */
+async function resolveCwd(ctx, agent, signal) {
+  try {
+    const directory = await ctx.workingDirectory.ensure(agent, signal)
+    if (typeof directory === 'string' && directory !== '') return directory
+  } catch {
+    // A session without a recorded directory still gets a consultation; the host's
+    // own launch directory is the only honest fallback.
+  }
+  return process.cwd()
+}
+
+/**
+ * Clip one line of text to a card title.
+ * @param {string} text - source text.
+ * @param {number} limit - maximum characters.
+ * @returns {string} clipped text.
+ */
+function clip(text, limit) {
+  const flat = String(text).replace(/\s+/g, ' ').trim()
+  return flat.length <= limit ? flat : `${flat.slice(0, limit - 1)}…`
+}
+
+/**
+ * Register the two roles, their guidance, and the panel.
+ * @param {object} ctx - host plugin context.
+ * @param {unknown} rawConfig - the plugin row's config.
+ * @returns {Promise<void>} when the plugin is ready.
+ */
+export async function apply(ctx, rawConfig) {
+  const config = normalizeConfig(rawConfig)
+
+  const store = new SettingsStore(join(resolveHarnessHome(), 'codex-supervisor'), {
+    supervise: config.supervise,
+    audit: config.audit,
+    model: config.model,
+    reasoningEffort: config.reasoningEffort,
+    executable: config.executable,
+    timeoutMs: config.timeoutMs,
+  })
+  await store.load()
+  const settings = () => store.current()
+
+  let resolvedFor
+  let resolvedPath
+  const resolveExecutablePath = async (configured = settings().executable) => {
+    if (resolvedPath !== undefined && resolvedFor === configured) return resolvedPath
+    const resolved = await locateCodex({
+      configured,
+      platform: process.platform,
+      resolveExecutable: command => ctx.subprocess.resolveExecutable(command),
+    })
+    resolvedPath = resolved
+    resolvedFor = configured
+    return resolved
+  }
+
+  const detect = async current => {
+    let detected
+    try {
+      detected = await detectCodexModels()
+    } catch {
+      detected = { model: '', effort: '', models: [], source: 'config' }
+    }
+    let executable
+    try {
+      executable = { path: await resolveExecutablePath(current.executable) }
+    } catch (error) {
+      executable = { error: error instanceof Error ? error.message : String(error) }
+    }
+    return { ...detected, executable, settingsFile: store.file }
+  }
+
+  /**
+   * Collect the harness-owned evidence and run one role.
+   * @param {object} spec - role inputs.
+   * @returns {Promise<object>} the canonical tool value.
+   */
+  async function runRole(spec) {
+    const active = settings()
+    if (!active[spec.flag]) {
+      throw new Error(spec.flag === 'audit'
+        ? 'Codex audits are turned off, so codex_audit does nothing. Do not retry: continue with your own judgment. The user can turn audits on from the Codex chip beside the input box.'
+        : 'Codex supervision is turned off, so codex_supervise does nothing. Do not retry: continue with your own judgment. The user can turn supervision on from the Codex chip beside the input box.')
+    }
+    const session = spec.exec.agent?.session
+    // `snapshotEvents()` reads the whole log, including the prefix a forked
+    // session inherits — a fork's original request lives there. `ownEvents()`
+    // would start after it and report that no request existed.
+    // Both synchronous readers are deprecated in favour of session projections,
+    // which need a schema library this dependency-free plugin cannot import.
+    const readLog = typeof session?.snapshotEvents === 'function'
+      ? () => session.snapshotEvents()
+      : () => (typeof session?.ownEvents === 'function' ? session.ownEvents() : undefined)
+    let events
+    try {
+      events = readLog()
+    } catch {
+      events = undefined
+    }
+    const transcript = readTranscript(events)
+    const workspace = await readWorkspaceFacts({
+      subprocess: ctx.subprocess,
+      cwd: spec.cwd,
+      maxDiffChars: spec.role === 'audit' ? LIMITS.diffChars : 6_000,
+    })
+    const files = await loadEvidence(spec.args.files, spec.cwd, {
+      maxFileChars: config.maxFileChars,
+      maxTotalChars: config.maxTotalEvidenceChars,
+    })
+    const record = {
+      cwd: spec.cwd,
+      transcript,
+      workspace,
+      files,
+      agent: {
+        goal: spec.args.goal,
+        plan: spec.role === 'supervise' ? spec.args.plan : undefined,
+        outcome: spec.role === 'audit' ? spec.args.claimedOutcome : undefined,
+        claims: spec.args.claims,
+        constraints: spec.args.constraints,
+        verification: spec.args.verification,
+        scope: spec.args.scope,
+      },
+    }
+    const prompt = spec.role === 'audit'
+      ? buildAuditPrompt(record)
+      : buildSupervisePrompt(record, spec.args.phase ?? 'review')
+    const executablePath = await resolveExecutablePath(active.executable)
+    const result = await runConsult({
+      subprocess: ctx.subprocess,
+      executable: executablePath,
+      prompt,
+      cwd: spec.cwd,
+      timeoutMs: active.timeoutMs,
+      signal: spec.exec.signal,
+      isResume: typeof spec.args.thread === 'string' && spec.args.thread !== '',
+      threadId: spec.args.thread,
+      model: active.model,
+      reasoningEffort: active.reasoningEffort,
+      verdicts: spec.verdicts,
+    })
+    return {
+      answer: result.answer,
+      verdict: result.verdict,
+      threadId: result.threadId,
+      durationMs: result.durationMs,
+      model: active.model,
+      sources: describeSources(record).join(' · '),
+      // A rejection is only useful if it says how to get to PASS. When the model
+      // forgets, say so instead of presenting the verdict as actionable.
+      ...spec.role === 'audit'
+        ? {
+            repairPlan: repairPlanOf(result.answer),
+            complete: !(result.verdict === 'FAIL' || result.verdict === 'PASS WITH ISSUES') || repairPlanOf(result.answer) !== '',
+          }
+        : {},
+    }
+  }
+
+  /**
+   * Shared registration for one role.
+   * @param {object} spec - role wiring.
+   * @returns {void}
+   */
+  function registerRole(spec) {
+    ctx.effect(() => ctx.tools.register({
+      name: spec.name,
+      description: spec.description,
+      parameters: spec.parameters,
+      output: {
+        schema: RESULT_SCHEMA,
+        render: (_args, value) => {
+          const incomplete = value.complete === false
+          const header = [
+            `Codex ${spec.role}${value.model === '' ? '' : ` (${value.model})`}`,
+            `${Math.round(value.durationMs / 1000)}s`,
+            ...value.verdict === '' ? [] : [value.verdict],
+            ...incomplete ? ['INCOMPLETE: no repair plan'] : [],
+          ].join(' · ')
+          const lines = [header, `evidence — ${value.sources}`]
+          if (value.threadId !== '') lines.push(`thread: ${value.threadId} (pass as \`thread\` to continue)`)
+          if (incomplete) {
+            lines.push('', 'This audit rejected the work without a repair plan. Ask for one in the same thread before acting on it.')
+          }
+          lines.push('', value.answer)
+          return [{ type: 'text', text: lines.join('\n') }]
+        },
+      },
+      presentCall: args => ({
+        card: 'generic',
+        title: `Codex ${spec.role}: ${clip(args.goal ?? args.question ?? '', 62)}`,
+        kind: 'other',
+        rawInput: {
+          ...spec.role === 'supervise' ? { phase: args.phase ?? 'review' } : {},
+          goal: args.goal,
+          ...args.thread === undefined ? {} : { thread: args.thread },
+        },
+      }),
+      async execute(args, exec) {
+        if (exec.agent === undefined) {
+          throw new Error(`${spec.name} needs an owning agent session: the original user requests come from its log`)
+        }
+        const cwd = await resolveCwd(ctx, exec.agent, exec.signal)
+        return runRole({ role: spec.role, flag: spec.flag, args, exec, cwd, verdicts: spec.verdicts })
+      },
+    }, {
+      // Each role is hidden from the model while its own switch is off, so an
+      // unused role costs nothing in the prompt and cannot be called by habit.
+      when: () => settings()[spec.flag],
+    }), `codex-supervisor: ${spec.name}`)
+  }
+
+  registerRole({
+    name: 'codex_supervise',
+    role: 'supervise',
+    flag: 'supervise',
+    description: SUPERVISE_DESCRIPTION,
+    parameters: SUPERVISE_PARAMETERS,
+    verdicts: SUPERVISE_VERDICTS,
+  })
+  registerRole({
+    name: 'codex_audit',
+    role: 'audit',
+    flag: 'audit',
+    description: AUDIT_DESCRIPTION,
+    parameters: AUDIT_PARAMETERS,
+    verdicts: AUDIT_VERDICTS,
+  })
+
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: 'tool:codex-supervisor',
+    order: PROMPT_ORDER,
+    interpolate: false,
+    text: () => policyText(settings()),
+  }), 'codex-supervisor: prompt')
+
+  // A static paragraph loses to completion bias: by the time the agent is writing
+  // "done", the instruction is far away and the transaction already feels
+  // finished. So the audit is materialized as context at the moment the debt
+  // exists — files changed, no audit since — and the audit itself clears it.
+  const changed = new WeakMap()
+  const FILE_TOOLS = new Set(['write', 'edit', 'multi_edit'])
+  ctx.on('tools/result', (exec, result) => {
+    const agent = exec?.agent
+    if (agent === undefined || exec?.signal?.aborted === true) return
+    if (result?.isError === true) return
+    const entry = changed.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false }
+    if (exec.name === 'codex_audit') {
+      const value = result?.value ?? {}
+      const verdict = typeof value.verdict === 'string' ? value.verdict : ''
+      const thread = typeof value.threadId === 'string' ? value.threadId : ''
+      if (verdict === 'PASS') {
+        // Only the re-audit that answers this rejection clears it; a PASS on an
+        // unrelated thread says nothing about the rejected work.
+        if (entry.repair === null || entry.repair.thread === '' || thread === entry.repair.thread) {
+          entry.repair = null
+          entry.needsPlan = false
+          entry.audited = true
+        }
+      } else if (verdict === 'FAIL' || verdict === 'PASS WITH ISSUES') {
+        entry.repair = { thread }
+        entry.needsPlan = value.complete === false
+        entry.audited = false
+      } else {
+        // No usable verdict: an audit that cannot be read has not happened.
+        entry.needsPlan = true
+        entry.audited = false
+      }
+    } else if (FILE_TOOLS.has(exec.name)) {
+      // Repairing keeps the rejection: only a passing re-audit closes it.
+      entry.files += 1
+      entry.audited = false
+    }
+    changed.set(agent, entry)
+  })
+
+  ctx.effect(() => ctx.systemPrompt.context({
+    name: 'codex-supervisor:audit-debt',
+    order: PROMPT_ORDER + 5,
+    text: context => {
+      if (!settings().audit) return ''
+      const entry = changed.get(context?.agent)
+      if (entry === undefined || entry.audited === true) return ''
+      if (entry.repair !== null) {
+        const thread = entry.repair.thread === '' ? 'the same thread' : `thread ${entry.repair.thread}`
+        return entry.needsPlan
+          ? `The last audit rejected this work without a usable repair plan. Ask for one in ${thread} before acting on it.`
+          : `Codex rejected the last audit. Work its repair plan, then re-audit with ${thread} and confirm each closed step.`
+      }
+      if (entry.files === 0) return ''
+      return `This turn has changed ${entry.files} file${entry.files === 1 ? '' : 's'} and no codex_audit has run since. Run codex_audit before reporting the change as done.`
+    },
+  }), 'codex-supervisor: audit reminder')
+
+  ctx.inject(['connection'], connectionCtx => {
+    connectionCtx.effect(() => {
+      const dispose = connectionCtx.connection.fetch.register({
+        path: ROUTE_PATH,
+        methods: ['GET', 'POST'],
+        requestBody: 'buffered',
+        fetch: createPanelRoute({ store, detect }),
+      })
+      return () => { void dispose() }
+    }, 'codex-supervisor: panel route')
+  })
+}

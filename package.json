@@ -1,0 +1,54 @@
+{
+  "name": "dsh-plugin-codex-supervisor",
+  "version": "0.1.0",
+  "description": "Codex as supervisor and auditor for DeepSeek Harness: acceptance checks before work, a claim-by-claim audit after it, and a repair plan instead of a bare rejection.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "codex",
+    "supervisor",
+    "auditor",
+    "code-review",
+    "agent"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node scripts/check-encoding.mjs && node --test tests/codex.test.mjs tests/settings.test.mjs tests/catalog.test.mjs tests/panel.test.mjs tests/plugin.test.mjs tests/client.test.mjs tests/evidence.test.mjs tests/roles.test.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
