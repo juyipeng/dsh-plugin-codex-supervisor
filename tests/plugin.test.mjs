@@ -506,6 +506,38 @@ test('a failed call keeps the plan already being repaired', async () => {
   }
 })
 
+test('a rejection with no thread is replaced explicitly, never passed by a stranger', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const debtFor = agent => String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent }))
+    const emit = (agent, name, value) => record.handlers['tools/result'](
+      { name, agent, signal: new AbortController().signal },
+      { isError: false, value },
+    )
+
+    const stranger = {}
+    emit(stranger, 'write')
+    emit(stranger, 'codex_audit', { verdict: 'FAIL', threadId: '', complete: true })
+    emit(stranger, 'codex_audit', { verdict: 'PASS', threadId: 'X' })
+    assert.match(debtFor(stranger), /does not return a usable verdict|Codex rejected/, 'an unthreaded rejection is not closed by a new thread')
+
+    const replacing = {}
+    emit(replacing, 'write')
+    emit(replacing, 'codex_audit', { verdict: 'FAIL', threadId: '', complete: true })
+    emit(replacing, 'codex_audit', { verdict: 'PASS', threadId: 'X', supersedes: true })
+    assert.equal(debtFor(replacing), '', 'a labelled replacement audit can end it')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('the reminder disappears when audit is switched off', async () => {
   const previous = process.env.DSH_HOME
   const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))

@@ -433,6 +433,10 @@ export async function apply(ctx, rawConfig) {
         ? {
             repairPlan: repairPlanOf(result.answer),
             complete: !(result.verdict === 'FAIL' || result.verdict === 'PASS WITH ISSUES') || repairPlanOf(result.answer) !== '',
+            // A rejection that came back without a thread id cannot be re-audited.
+            // This result is then a new audit that replaces it, and it says so
+            // instead of passing itself off as the answer to that rejection.
+            supersedes: open?.repair != null && open.repair.thread === '',
           }
         : {},
     }
@@ -585,6 +589,12 @@ export async function apply(ctx, rawConfig) {
         // unknown, says nothing about the rejected work.
         if (entry.repair === null) entry.audited = true
         else if (entry.repair.thread !== '' && thread === entry.repair.thread) {
+          entry.repair = null
+          entry.needsPlan = false
+          entry.audited = true
+        } else if (entry.repair.thread === '' && value.supersedes === true) {
+          // The rejection could not be re-audited at all. A fresh audit replaces
+          // it, and the result is marked so it is never read as that one passing.
           entry.repair = null
           entry.needsPlan = false
           entry.audited = true
