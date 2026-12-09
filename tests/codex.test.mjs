@@ -48,6 +48,8 @@ test('extractVerdict reads the judgment line under its heading', () => {
 test('a verdict word inside a sentence is not a verdict', () => {
   assert.equal(extractVerdict('## Verdict\nCannot PASS until repairs are complete.', ['PASS', 'FAIL']), '')
   assert.equal(extractVerdict('## Verdict\nPASS is not warranted until the repair lands.', ['PASS', 'FAIL']), '')
+  assert.equal(extractVerdict('## Verdict\n**PASS** is not warranted until the repair lands.', ['PASS', 'FAIL']), '')
+  assert.equal(extractVerdict('## Verdict\n**PASS** — all checks hold.', ['PASS', 'FAIL']), 'PASS')
   assert.equal(extractVerdict('## Verdict\nFAIL — the retry is unbounded.', ['PASS', 'FAIL']), 'FAIL')
   assert.equal(extractVerdict('## Verdict\nVerdict: PASS WITH ISSUES — minor.', ['PASS WITH ISSUES', 'PASS', 'FAIL']), 'PASS WITH ISSUES')
 })
@@ -205,7 +207,23 @@ test('runConsult reports a silent failure with its diagnostics', async () => {
   const subprocess = fakeSubprocess({ stdout: '', stderr: ' 401 unauthorized\n', exitCode: 1 })
   await assert.rejects(
     runConsult({ subprocess, executable: 'codex.exe', prompt: 'x', cwd: '\\', timeoutMs: 5_000 }),
-    /produced no answer \(exit code 1\)[\s\S]*401 unauthorized/,
+    /did not finish cleanly \(exit code 1\)[\s\S]*401 unauthorized/,
+  )
+})
+
+test('an answer from a failed invocation is not a usable verdict', async () => {
+  const withAnswer = fakeSubprocess({ stdout: STREAM, exitCode: 1 })
+  await assert.rejects(
+    runConsult({ subprocess: withAnswer, executable: 'codex.exe', prompt: 'x', cwd: '\\', timeoutMs: 5_000 }),
+    /did not finish cleanly \(exit code 1\)/,
+  )
+
+  const failedTurn = fakeSubprocess({
+    stdout: ['{"type":"thread.started","thread_id":"t"}', '{"type":"item.completed","item":{"type":"agent_message","text":"## Verdict\\nPASS — all good"}}', '{"type":"turn.failed"}'].join('\n'),
+  })
+  await assert.rejects(
+    runConsult({ subprocess: failedTurn, executable: 'codex.exe', prompt: 'x', cwd: '\\', timeoutMs: 5_000 }),
+    /turn failed/,
   )
 })
 

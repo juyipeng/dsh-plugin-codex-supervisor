@@ -55,10 +55,7 @@ than advises. It sees only what the harness collects — the user's original req
 log, the tool calls and results that really ran, and the git diff — so do not narrate the task. What
 you write is labeled unverified; make it claim-shaped.
 
-The loop is: get the plan, do the work, then audit. **A passing audit ends the task. A failing one
-is the next instruction**: apply its repair plan, audit again in the same thread, and repeat until it
-passes. Budget is one supervision per task and as many audit rounds as the repair plan needs — an
-extra round costs a minute, reporting a failing result as done is what this exists to prevent.`
+A supervision costs a minute; skipping it is how a wrong decision reaches the user.`
 
 /** Added when supervision is on. */
 const POLICY_SUPERVISE = `\`codex_supervise\` — start a non-trivial task by asking how it should be done, before your first
@@ -82,13 +79,16 @@ const POLICY_AUDIT = `\`codex_audit\` — at the moment you are about to write "
 before any commit, push, release or handoff. Also when the user's request states an acceptance
 criterion you are claiming to meet.
 
-Its verdict decides what happens next, not whether the task continues: **PASS means finished**; any
-other verdict means apply the repair plan and audit again with the same \`thread\`, until it passes.
-Do not report completion, and do not ask the user to decide, on a failing verdict.`
+Its verdict decides what happens next, not whether the task continues: **a passing audit ends the
+task, and any other verdict is the next instruction** — apply the repair plan, audit again with the
+same \`thread\`, and repeat until it passes. Budget is as many rounds as the repair plan needs: an
+extra round costs a minute, reporting a failing result as done is what this exists to prevent. Do
+not report completion, and do not ask the user to decide, on a failing verdict.`
 
 /** Closing shared by every combination of roles. */
 const POLICY_TAIL = `If you decide not to call one of them, say so and why when you report the result; silence is not a
-choice. Follow what Codex tells you, or tell the user why you are not.`
+choice. That exception does not apply to a task already under an open audit: there, the repair and
+the re-audit are the work.`
 
 /**
  * Prompt guidance for the roles that are currently on.
@@ -540,19 +540,25 @@ export async function apply(ctx, rawConfig) {
       const verdict = typeof value.verdict === 'string' ? value.verdict : ''
       const thread = typeof value.threadId === 'string' ? value.threadId : ''
       if (verdict === 'PASS') {
-        // Only the re-audit that answers this rejection clears it; a PASS on an
-        // unrelated thread says nothing about the rejected work.
-        if (entry.repair === null || entry.repair.thread === '' || thread === entry.repair.thread) {
+        // Only the audit that answers this rejection can close it. A PASS from
+        // another thread, or one that arrives while the rejecting thread is
+        // unknown, says nothing about the rejected work.
+        if (entry.repair === null) entry.audited = true
+        else if (entry.repair.thread !== '' && thread === entry.repair.thread) {
           entry.repair = null
           entry.needsPlan = false
           entry.audited = true
         }
       } else if (verdict === 'FAIL' || verdict === 'PASS WITH ISSUES') {
-        entry.repair = { thread }
+        // Lock the first rejection's thread: a later rejection elsewhere must
+        // not move the target the repair is being re-audited against.
+        if (entry.repair === null || entry.repair.thread === '') entry.repair = { thread }
         entry.needsPlan = value.complete === false
         entry.audited = false
       } else {
-        // No usable verdict: an audit that cannot be read has not happened.
+        // No usable verdict: an audit that cannot be read has not happened, and
+        // the debt stays visible even when no file has changed.
+        if (entry.repair === null) entry.repair = { thread }
         entry.needsPlan = true
         entry.audited = false
       }
@@ -562,6 +568,31 @@ export async function apply(ctx, rawConfig) {
       entry.audited = false
     }
     changed.set(agent, entry)
+  })
+
+  // A rejection must not be the end of the turn. Without this, an agent can stop
+  // right after the first FAIL and wait for the user — exactly the behaviour this
+  // plugin exists to prevent. `followup` continues the turn without a new user
+  // message; the guard allows one automatic continuation per rejection, so a
+  // wedged audit cannot loop forever.
+  const continued = new WeakMap()
+  ctx.on('agent/turn-stopping', ({ agent }) => {
+    if (agent === undefined || agent === null) return
+    if (!settings().audit) return
+    const entry = changed.get(agent)
+    if (entry === undefined || entry.repair === null) return
+    const target = entry.repair.thread === '' ? '(unknown)' : entry.repair.thread
+    if (continued.get(agent) === target) return
+    continued.set(agent, target)
+    const thread = entry.repair.thread === '' ? '(the same thread)' : entry.repair.thread
+    const text = entry.needsPlan
+      ? `The last codex_audit did not return a usable verdict and no repair plan is open. Call codex_audit again with thread ${thread} and get a plan before stopping.`
+      : `Codex rejected the last audit. Apply its repair plan, then call codex_audit again with thread ${thread}, and repeat until it returns PASS. Do not stop before that.`
+    try {
+      agent.followup({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'codex-supervisor' } })
+    } catch (error) {
+      console.warn('codex-supervisor: could not continue the turn after a rejection:', error)
+    }
   })
 
   ctx.effect(() => ctx.systemPrompt.context({

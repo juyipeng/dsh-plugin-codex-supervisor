@@ -279,6 +279,92 @@ test('a rejection keeps the debt and points at the repair thread', async () => {
   }
 })
 
+test('a later rejection elsewhere cannot move the thread the repair answers', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const agent = {}
+    const emit = (name, value) => record.handlers['tools/result'](
+      { name, agent, signal: new AbortController().signal },
+      { isError: false, value },
+    )
+    const debt = () => String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent }))
+
+    emit('write')
+    emit('codex_audit', { verdict: 'FAIL', threadId: 'A' })
+    emit('codex_audit', { verdict: 'FAIL', threadId: 'B' })
+    emit('codex_audit', { verdict: 'PASS', threadId: 'B' })
+    assert.match(debt(), /thread A/, 'the first rejection is the one being repaired')
+
+    emit('codex_audit', { verdict: 'PASS', threadId: 'A' })
+    assert.equal(debt(), '', 'its own re-audit closes it')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('an unreadable audit keeps the debt visible even with no file changed', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const agent = {}
+    record.handlers['tools/result'](
+      { name: 'codex_audit', agent, signal: new AbortController().signal },
+      { isError: false, value: { verdict: '', complete: false } },
+    )
+    const debt = String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent }))
+    assert.match(debt, /without a usable repair plan/, 'a broken audit is not a clean slate')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a rejection continues the turn once, and a pass stops doing that', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const calls = []
+    const agent = { followup: message => calls.push(message.content[0].text) }
+    const emit = (name, value) => record.handlers['tools/result'](
+      { name, agent, signal: new AbortController().signal },
+      { isError: false, value },
+    )
+    const stopping = () => record.handlers['agent/turn-stopping']({ agent })
+
+    emit('write')
+    emit('codex_audit', { verdict: 'FAIL', threadId: 'A' })
+    stopping()
+    stopping()
+    assert.equal(calls.length, 1, 'one automatic continuation per rejection')
+    assert.match(calls[0], /thread A/)
+    assert.match(calls[0], /until it returns PASS/)
+
+    emit('codex_audit', { verdict: 'PASS', threadId: 'A' })
+    stopping()
+    assert.equal(calls.length, 1, 'a passing audit ends the turn normally')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('the reminder disappears when audit is switched off', async () => {
   const previous = process.env.DSH_HOME
   const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
