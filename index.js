@@ -226,6 +226,7 @@ const RESULT_SCHEMA = {
     sources: { type: 'string', description: 'What evidence the harness actually collected for this call.' },
     repairPlan: { type: 'string', description: 'The ordered repair steps, when the audit rejected the work.' },
     complete: { type: 'boolean', description: 'False when a rejecting audit came back without a usable repair plan.' },
+    supersedes: { type: 'boolean', description: 'True when this audit replaces an earlier rejection that returned no thread id and cannot be re-audited.' },
   },
 }
 

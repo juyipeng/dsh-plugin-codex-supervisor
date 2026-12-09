@@ -538,6 +538,30 @@ test('a rejection with no thread is replaced explicitly, never passed by a stran
   }
 })
 
+test('every field the audit can return is declared in its output schema', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const audit = record.tools.find(entry => entry.definition.name === 'codex_audit')
+    const schema = audit.definition.output.schema
+    // The host rejects a result carrying a property the schema does not declare,
+    // so a field added here without a declaration turns a successful call into an
+    // error at runtime — the tests that inject tools/result events cannot see it.
+    for (const field of ['repairPlan', 'complete', 'supersedes']) {
+      assert.ok(field in schema.properties, `${field} must be declared`)
+    }
+    assert.equal(schema.additionalProperties, false, 'an undeclared field would be rejected at runtime')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('the reminder disappears when audit is switched off', async () => {
   const previous = process.env.DSH_HOME
   const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
