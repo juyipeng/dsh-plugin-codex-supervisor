@@ -441,6 +441,66 @@ test('supervision alone never mentions auditing', async () => {
   }
 })
 
+test('a re-audit of another thread is refused before Codex runs', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const agent = {}
+    record.handlers['tools/result'](
+      { name: 'write', agent, signal: new AbortController().signal },
+      { isError: false },
+    )
+    record.handlers['tools/result'](
+      { name: 'codex_audit', agent, signal: new AbortController().signal },
+      { isError: false, value: { verdict: 'FAIL', threadId: 'A', complete: true } },
+    )
+    const audit = record.tools.find(entry => entry.definition.name === 'codex_audit')
+    await assert.rejects(
+      audit.definition.execute({ goal: 'g', claimedOutcome: 'o', thread: 'B' }, { agent, signal: new AbortController().signal }),
+      /thread A/,
+      'the wrong thread must not reach Codex',
+    )
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a failed call keeps the plan already being repaired', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const agent = {}
+    const emit = (name, value) => record.handlers['tools/result'](
+      { name, agent, signal: new AbortController().signal },
+      { isError: false, value },
+    )
+    const debt = () => String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent }))
+
+    emit('write')
+    emit('codex_audit', { verdict: 'FAIL', threadId: 'A', complete: true })
+    record.handlers['tools/result'](
+      { name: 'codex_audit', agent, signal: new AbortController().signal },
+      { isError: true },
+    )
+    assert.match(debt(), /thread A/, 'the open repair is not replaced by "get a plan"')
+    assert.doesNotMatch(debt(), /without a usable repair plan/)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('the reminder disappears when audit is switched off', async () => {
   const previous = process.env.DSH_HOME
   const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))

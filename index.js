@@ -301,6 +301,12 @@ export async function apply(ctx, rawConfig) {
   await store.load()
   const settings = () => store.current()
 
+  // Per-agent audit state, declared here because the tool entry has to read it
+  // before starting a consult: a re-audit of the wrong thread must not run at
+  // all, or its PASS would reach the agent even though the state processor
+  // ignores it.
+  const auditState = new WeakMap()
+
   let resolvedFor
   let resolvedPath
   const resolveExecutablePath = async (configured = settings().executable) => {
@@ -386,6 +392,14 @@ export async function apply(ctx, rawConfig) {
     const prompt = spec.role === 'audit'
       ? buildAuditPrompt(record)
       : buildSupervisePrompt(record, spec.args.phase ?? 'guide')
+    const requested = typeof spec.args.thread === 'string' ? spec.args.thread : ''
+    const open = auditState.get(spec.exec?.agent)
+    if (spec.role === 'audit' && requested !== '' && open?.repair != null && open.repair.thread !== '' && requested !== open.repair.thread) {
+      throw new Error(
+        `This task is being repaired against audit thread ${open.repair.thread}. `
+        + `Re-audit that thread, not ${requested}; an audit of a different task cannot close this one.`,
+      )
+    }
     const executablePath = await resolveExecutablePath(active.executable)
     const result = await runConsult({
       subprocess: ctx.subprocess,
@@ -528,7 +542,6 @@ export async function apply(ctx, rawConfig) {
   // "done", the instruction is far away and the transaction already feels
   // finished. So the audit is materialized as context at the moment the debt
   // exists — files changed, no audit since — and the audit itself clears it.
-  const changed = new WeakMap()
   const FILE_TOOLS = new Set(['write', 'edit', 'multi_edit'])
   ctx.on('tools/result', (exec, result) => {
     const agent = exec?.agent
@@ -537,17 +550,21 @@ export async function apply(ctx, rawConfig) {
       // A failed audit call is not a clean slate: the agent must get a usable
       // audit instead of reading the error as a verdict.
       if (exec.name === 'codex_audit') {
-        const failed = changed.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0 }
-        if (failed.repair === null) failed.repair = { thread: '' }
-        failed.needsPlan = true
+        const failed = auditState.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0 }
+        // Only a task with no open rejection needs a plan. When one is being
+        // repaired, a failed call must leave that plan and its thread intact.
+        if (failed.repair === null) {
+          failed.repair = { thread: '' }
+          failed.needsPlan = true
+        }
         failed.audited = false
-        changed.set(agent, failed)
+        auditState.set(agent, failed)
       }
       return
     }
     const session = agent.session
     if (exec.name === 'codex_supervise' && session !== undefined && session !== null) planning.set(session, false)
-    const entry = changed.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0 }
+    const entry = auditState.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0 }
     if (exec.name === 'codex_audit') {
       const value = result?.value ?? {}
       const verdict = typeof value.verdict === 'string' ? value.verdict : ''
@@ -586,7 +603,7 @@ export async function apply(ctx, rawConfig) {
       entry.files += 1
       entry.audited = false
     }
-    changed.set(agent, entry)
+    auditState.set(agent, entry)
   })
 
   // A rejection must not be the end of the turn. Without this, an agent can stop
@@ -598,7 +615,7 @@ export async function apply(ctx, rawConfig) {
   ctx.on('agent/turn-stopping', ({ agent }) => {
     if (agent === undefined || agent === null) return
     if (!settings().audit) return
-    const entry = changed.get(agent)
+    const entry = auditState.get(agent)
     if (entry === undefined || entry.repair === null) return
     const target = `${entry.repair.thread}#${entry.rounds}`
     if (continued.get(agent) === target) return
@@ -624,7 +641,7 @@ export async function apply(ctx, rawConfig) {
     order: PROMPT_ORDER + 5,
     text: context => {
       if (!settings().audit) return ''
-      const entry = changed.get(context?.agent)
+      const entry = auditState.get(context?.agent)
       if (entry === undefined || entry.audited === true) return ''
       if (entry.repair !== null) {
         const thread = entry.repair.thread === '' ? 'the same thread' : `thread ${entry.repair.thread}`
