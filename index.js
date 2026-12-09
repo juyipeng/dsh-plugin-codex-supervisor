@@ -14,6 +14,7 @@
  * @module dsh-plugin-codex-supervisor
  */
 
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { detectCodexModels } from './lib/catalog.js'
 import { locateCodex, runConsult } from './lib/codex.js'
@@ -532,10 +533,21 @@ export async function apply(ctx, rawConfig) {
   ctx.on('tools/result', (exec, result) => {
     const agent = exec?.agent
     if (agent === undefined || exec?.signal?.aborted === true) return
-    if (result?.isError === true) return
+    if (result?.isError === true) {
+      // A failed audit call is not a clean slate: the agent must get a usable
+      // audit instead of reading the error as a verdict.
+      if (exec.name === 'codex_audit') {
+        const failed = changed.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0 }
+        if (failed.repair === null) failed.repair = { thread: '' }
+        failed.needsPlan = true
+        failed.audited = false
+        changed.set(agent, failed)
+      }
+      return
+    }
     const session = agent.session
     if (exec.name === 'codex_supervise' && session !== undefined && session !== null) planning.set(session, false)
-    const entry = changed.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false }
+    const entry = changed.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0 }
     if (exec.name === 'codex_audit') {
       const value = result?.value ?? {}
       const verdict = typeof value.verdict === 'string' ? value.verdict : ''
@@ -560,6 +572,8 @@ export async function apply(ctx, rawConfig) {
         if (entry.repair === null || entry.repair.thread === '') entry.repair = { thread }
         entry.needsPlan = value.complete === false
         entry.audited = false
+        // A new rejection is a new round: the agent owes another continuation.
+        entry.rounds += 1
       } else {
         // No usable verdict: an audit that cannot be read has not happened, and
         // the debt stays visible even when no file has changed.
@@ -577,16 +591,16 @@ export async function apply(ctx, rawConfig) {
 
   // A rejection must not be the end of the turn. Without this, an agent can stop
   // right after the first FAIL and wait for the user — exactly the behaviour this
-  // plugin exists to prevent. `followup` continues the turn without a new user
-  // message; the guard allows one automatic continuation per rejection, so a
-  // wedged audit cannot loop forever.
+  // plugin exists to prevent. `steer` continues the *current* turn; the guard is
+  // per rejection round, so each new FAIL owes one continuation while a wedged
+  // audit on an unchanged round cannot loop forever.
   const continued = new WeakMap()
   ctx.on('agent/turn-stopping', ({ agent }) => {
     if (agent === undefined || agent === null) return
     if (!settings().audit) return
     const entry = changed.get(agent)
     if (entry === undefined || entry.repair === null) return
-    const target = entry.repair.thread === '' ? '(unknown)' : entry.repair.thread
+    const target = `${entry.repair.thread}#${entry.rounds}`
     if (continued.get(agent) === target) return
     continued.set(agent, target)
     const thread = entry.repair.thread === '' ? '(the same thread)' : entry.repair.thread
@@ -594,7 +608,12 @@ export async function apply(ctx, rawConfig) {
       ? `The last codex_audit did not return a usable verdict and no repair plan is open. Call codex_audit again with thread ${thread} and get a plan before stopping.`
       : `Codex rejected the last audit. Apply its repair plan, then call codex_audit again with thread ${thread}, and repeat until it returns PASS. Do not stop before that.`
     try {
-      agent.followup({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'codex-supervisor' } })
+      agent.steer({
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text }],
+        source: { kind: 'codex-supervisor' },
+      })
     } catch (error) {
       console.warn('codex-supervisor: could not continue the turn after a rejection:', error)
     }

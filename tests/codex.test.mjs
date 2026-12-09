@@ -227,6 +227,22 @@ test('an answer from a failed invocation is not a usable verdict', async () => {
   )
 })
 
+test('a run that never completed cannot produce a verdict', async () => {
+  const noCompletion = fakeSubprocess({
+    stdout: ['{"type":"thread.started","thread_id":"t"}', '{"type":"item.completed","item":{"type":"agent_message","text":"## Verdict\\nPASS — done"}}'].join('\n'),
+  })
+  await assert.rejects(
+    runConsult({ subprocess: noCompletion, executable: 'codex.exe', prompt: 'x', cwd: '\\', timeoutMs: 5_000 }),
+    /no turn\.completed event/,
+  )
+
+  const spawnFailed = fakeSubprocess({ spawnError: 'spawn EPERM', stdout: '{"type":"turn.completed"}' })
+  await assert.rejects(
+    runConsult({ subprocess: spawnFailed, executable: 'codex.exe', prompt: 'x', cwd: '\\', timeoutMs: 5_000 }),
+    /launch failure: spawn EPERM/,
+  )
+})
+
 test('runConsult stops a consult that overruns its deadline', async () => {
   const subprocess = fakeSubprocess({ hang: true })
   await assert.rejects(

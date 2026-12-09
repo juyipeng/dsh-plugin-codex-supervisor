@@ -340,7 +340,7 @@ test('a rejection continues the turn once, and a pass stops doing that', async (
     const { ctx, record } = fakeHost()
     await plugin.apply(ctx, {})
     const calls = []
-    const agent = { followup: message => calls.push(message.content[0].text) }
+    const agent = { steer: message => calls.push(message) }
     const emit = (name, value) => record.handlers['tools/result'](
       { name, agent, signal: new AbortController().signal },
       { isError: false, value },
@@ -351,13 +351,89 @@ test('a rejection continues the turn once, and a pass stops doing that', async (
     emit('codex_audit', { verdict: 'FAIL', threadId: 'A' })
     stopping()
     stopping()
-    assert.equal(calls.length, 1, 'one automatic continuation per rejection')
-    assert.match(calls[0], /thread A/)
-    assert.match(calls[0], /until it returns PASS/)
+    assert.equal(calls.length, 1, 'one automatic continuation per rejection round')
+    assert.match(calls[0].content[0].text, /thread A/)
+    assert.match(calls[0].content[0].text, /until it returns PASS/)
+    assert.equal(typeof calls[0].id, 'string', 'the host requires an identified message')
+    assert.equal(calls[0].source.kind, 'codex-supervisor', 'the continuation is not human input')
+    assert.equal(calls[0].role, 'user')
 
     emit('codex_audit', { verdict: 'PASS', threadId: 'A' })
     stopping()
     assert.equal(calls.length, 1, 'a passing audit ends the turn normally')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('each new rejection owes another continuation', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const calls = []
+    const agent = { steer: message => calls.push(message) }
+    const emit = (name, value) => record.handlers['tools/result'](
+      { name, agent, signal: new AbortController().signal },
+      { isError: false, value },
+    )
+    const stopping = () => record.handlers['agent/turn-stopping']({ agent })
+
+    emit('write')
+    emit('codex_audit', { verdict: 'FAIL', threadId: 'A' })
+    stopping()
+    emit('codex_audit', { verdict: 'FAIL', threadId: 'A' })
+    stopping()
+    assert.equal(calls.length, 2, 'a second rejection is a second round of work')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a failed audit call is not a clean slate', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const agent = {}
+    record.handlers['tools/result'](
+      { name: 'codex_audit', agent, signal: new AbortController().signal },
+      { isError: true, value: {} },
+    )
+    const debt = String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent }))
+    assert.match(debt, /without a usable repair plan/)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('supervision alone never mentions auditing', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    await call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'save', patch: { audit: false } }),
+    }))
+    const policy = String(record.sections[0].text())
+    assert.match(policy, /codex_supervise/)
+    assert.doesNotMatch(policy, /codex_audit|re-audit|audit again/)
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
