@@ -464,6 +464,11 @@ test('a re-audit of another thread is refused before Codex runs', async () => {
       /thread A/,
       'the wrong thread must not reach Codex',
     )
+    await assert.rejects(
+      audit.definition.execute({ goal: 'g', claimedOutcome: 'o' }, { agent, signal: new AbortController().signal }),
+      /Pass thread "A"/,
+      'omitting the thread is not a way around the rule',
+    )
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous

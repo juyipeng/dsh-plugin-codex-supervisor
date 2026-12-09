@@ -394,10 +394,16 @@ export async function apply(ctx, rawConfig) {
       : buildSupervisePrompt(record, spec.args.phase ?? 'guide')
     const requested = typeof spec.args.thread === 'string' ? spec.args.thread : ''
     const open = auditState.get(spec.exec?.agent)
-    if (spec.role === 'audit' && requested !== '' && open?.repair != null && open.repair.thread !== '' && requested !== open.repair.thread) {
+    // While a rejection is open, that thread is the only audit that means
+    // anything: a new one cannot close it, and its PASS would reach the agent.
+    // Omitting the thread is refused too, or forgetting the argument would be
+    // a way around the rule.
+    if (spec.role === 'audit' && open?.repair != null && open.repair.thread !== '' && requested !== open.repair.thread) {
       throw new Error(
         `This task is being repaired against audit thread ${open.repair.thread}. `
-        + `Re-audit that thread, not ${requested}; an audit of a different task cannot close this one.`,
+        + (requested === ''
+          ? `Pass thread "${open.repair.thread}" — a fresh audit cannot close an open rejection.`
+          : `Re-audit that thread, not ${requested}; an audit of a different task cannot close this one.`),
       )
     }
     const executablePath = await resolveExecutablePath(active.executable)
