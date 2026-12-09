@@ -121,6 +121,13 @@ test('a re-audit checks the repair plan instead of restating the findings', () =
   assert.match(prompt, /re-auditing after a repair plan, check the steps it closed/)
 })
 
+test('a rejection is a loop, not a verdict on whether to continue', () => {
+  const prompt = buildAuditPrompt(RECORD)
+  assert.match(prompt, /[Tt]he agent re-audits this same thread after applying/)
+  assert.match(prompt, /the task is finished only when that re-audit returns PASS/)
+  assert.match(prompt, /PASS ends it, and another\s+rejection is the next set of steps/)
+})
+
 test('every finding must carry its own fix', () => {
   const prompt = buildAuditPrompt(RECORD)
   assert.match(prompt, /## Findings\nOrdered by severity\. For each: what is broken, why it matters, the exact fix/)

@@ -124,6 +124,9 @@ test('installing the plugin registers both roles, the guidance, and the panel ro
     assert.deepEqual(record.tools.map(entry => entry.definition.name).sort(), ['codex_audit', 'codex_supervise'])
     for (const tool of record.tools) assert.equal(typeof tool.options.when, 'function')
 
+    const audit = record.tools.find(entry => entry.definition.name === 'codex_audit')
+    assert.match(audit.definition.description, /until it passes/, 'the audit is documented as a loop')
+
     assert.equal(record.sections.length, 1)
     assert.equal(record.sections[0].name, 'tool:codex-supervisor')
     assert.match(String(record.sections[0].text()), /Codex reviews this work independently/)

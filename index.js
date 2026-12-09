@@ -55,9 +55,10 @@ than advises. It sees only what the harness collects — the user's original req
 log, the tool calls and results that really ran, and the git diff — so do not narrate the task. What
 you write is labeled unverified; make it claim-shaped.
 
-Normal budget is one supervision and one audit per substantial task, and the order matters: get
-the plan, do the work, then audit the result. A redundant call costs a minute; skipping the plan is
-how a wrong decision reaches the user.`
+The loop is: get the plan, do the work, then audit. **A passing audit ends the task. A failing one
+is the next instruction**: apply its repair plan, audit again in the same thread, and repeat until it
+passes. Budget is one supervision per task and as many audit rounds as the repair plan needs — an
+extra round costs a minute, reporting a failing result as done is what this exists to prevent.`
 
 /** Added when supervision is on. */
 const POLICY_SUPERVISE = `\`codex_supervise\` — start a non-trivial task by asking how it should be done, before your first
@@ -79,7 +80,11 @@ corrected, \`unblock\` when you are stuck. A one-line answer or ordinary chat do
 /** Added when audit is on. */
 const POLICY_AUDIT = `\`codex_audit\` — at the moment you are about to write "done", "fixed", "working" or "should now", and
 before any commit, push, release or handoff. Also when the user's request states an acceptance
-criterion you are claiming to meet.`
+criterion you are claiming to meet.
+
+Its verdict decides what happens next, not whether the task continues: **PASS means finished**; any
+other verdict means apply the repair plan and audit again with the same \`thread\`, until it passes.
+Do not report completion, and do not ask the user to decide, on a failing verdict.`
 
 /** Closing shared by every combination of roles. */
 const POLICY_TAIL = `If you decide not to call one of them, say so and why when you report the result; silence is not a
@@ -124,7 +129,7 @@ const AUDIT_DESCRIPTION = [
   '',
   'It receives the original user requests, the tool activity that ran, and the git diff, and it may run read-only commands itself. It does not trust your summary: `claimedOutcome` is labeled unverified, and `claims` are tested one by one as VERIFIED, CONTRADICTED, or UNVERIFIED.',
   '',
-  'Use it before reporting a consequential change as complete or fixed. Do not use it for routine edits that need no judgment: each audit costs the user time and money.',
+  'Run it as a loop, not a single check: a PASS ends the task, and any other verdict is the next instruction — apply the repair plan, then audit again in the same thread until it passes. Reporting a failing verdict as complete is the one thing this tool exists to prevent.',
   '',
   'Returns findings ordered by severity with a fix for each, the acceptance checks it derived, a verdict, a repair plan that would flip a failing verdict, and the gaps nobody has checked yet. A FAIL is the next task, not a stop sign: work the repair plan instead of asking for another opinion.',
 ].join('\n')
@@ -570,7 +575,7 @@ export async function apply(ctx, rawConfig) {
         const thread = entry.repair.thread === '' ? 'the same thread' : `thread ${entry.repair.thread}`
         return entry.needsPlan
           ? `The last audit rejected this work without a usable repair plan. Ask for one in ${thread} before acting on it.`
-          : `Codex rejected the last audit. Work its repair plan, then re-audit with ${thread} and confirm each closed step.`
+          : `Codex rejected the last audit. Work its repair plan, then re-audit with ${thread} and confirm each closed step. Repeat until it passes.`
       }
       if (entry.files === 0) return ''
       return `This turn has changed ${entry.files} file${entry.files === 1 ? '' : 's'} and no codex_audit has run since. Run codex_audit before reporting the change as done.`

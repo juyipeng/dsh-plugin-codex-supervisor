@@ -10,6 +10,8 @@ DSH's working model is good at execution and is not a reliable judge of its own 
 - **`codex_audit`** — before the work is called finished, Codex tests each claim as `VERIFIED`, `CONTRADICTED` or `UNVERIFIED`, reports findings ordered by severity, and returns a **repair plan** that would flip a failing verdict.
 - A **Codex Supervisor** chip beside the input box opens the settings popover; the same form is on the plugin's page in **Settings → Plugins**.
 
+An audit is a loop, not a checkpoint: a `PASS` ends the task, and any other verdict is the next instruction — apply the repair plan, audit again in the same thread, and repeat until it passes. A failing verdict is never reported as done.
+
 > **Installing this for a user?** See [Let an agent do it](#let-an-agent-do-it): one `plugin_manager` call, no manual UI steps.
 
 ## Install

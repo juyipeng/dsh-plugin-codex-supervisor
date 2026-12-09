@@ -50,7 +50,7 @@ The auditor is told its job is to find what is wrong, not to confirm what is rig
 - **a repair plan**, required for any verdict other than `PASS`: the ordered steps that would flip it, smallest and most certain first, each naming the finding it closes and the check that proves it closed;
 - the gaps nobody has checked.
 
-A rejection is a task list, not a stop sign. The plugin tells the agent to work the repair plan rather than come back for another opinion, and a re-audit checks the steps that plan closed instead of restating the original findings. When the auditor cannot name a concrete fix, it has to say which evidence or decision is missing instead of only blocking.
+A rejection is a task list, not a stop sign. The loop is: audit → apply the repair plan → re-audit the same thread → repeat until `PASS`, and only then is the task finished. The plugin tells the agent to work the repair plan rather than come back for another opinion, and a re-audit checks the steps that plan closed instead of restating the original findings. When the auditor cannot name a concrete fix, it has to say which evidence or decision is missing instead of only blocking.
 
 ## Continuing a consultation
 
