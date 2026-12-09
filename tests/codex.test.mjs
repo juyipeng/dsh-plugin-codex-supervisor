@@ -207,7 +207,7 @@ test('runConsult reports a silent failure with its diagnostics', async () => {
   const subprocess = fakeSubprocess({ stdout: '', stderr: ' 401 unauthorized\n', exitCode: 1 })
   await assert.rejects(
     runConsult({ subprocess, executable: 'codex.exe', prompt: 'x', cwd: '\\', timeoutMs: 5_000 }),
-    /did not finish cleanly \(exit code 1\)[\s\S]*401 unauthorized/,
+    /did not finish cleanly \(no turn.completed event; exit code 1\)[\s\S]*401 unauthorized/,
   )
 })
 

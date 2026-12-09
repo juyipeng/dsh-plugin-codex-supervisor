@@ -181,8 +181,7 @@ test('the auditor heading "Verdict" is where its verdict is read from', () => {
   assert.match(prompt, /## Verdict\nOne line: PASS, PASS WITH ISSUES, or FAIL/)
 })
 
-test('a repair plan is extracted only when it has actionable steps', () => {
-  const answer = [
+test('a repair plan is extracted only when it has actionable steps', () => {  const answer = [
     '## Verdict',
     'FAIL — the validator is missing.',
     '',
@@ -206,6 +205,11 @@ test('a missing or prose-only repair plan is not a plan', () => {
   assert.equal(repairPlanOf('## Verdict\nFAIL\n\n## Repair plan\n- Fix it somehow.'), '', 'a bullet is not an ordered step')
   assert.equal(repairPlanOf('## Verdict\nFAIL\n\n## Repair plan\n1. Fix it somehow.'), '', 'a step without a closure check is unusable')
   assert.equal(repairPlanOf(''), '')
+})
+
+test('a repair plan written in Chinese is usable', () => {
+  const answer = ['## Verdict', 'FAIL — 还有问题。', '## Repair plan', '1. 修正解析器，并加上回归测试验证。', '2. 跑一遍验收，确认两处都过了。'].join('\n')
+  assert.notEqual(repairPlanOf(answer), '', 'the closure check is accepted in either language')
 })
 
 test('sources describe what was actually collected', () => {

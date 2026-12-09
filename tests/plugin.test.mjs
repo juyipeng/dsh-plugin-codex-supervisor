@@ -268,7 +268,7 @@ test('a rejection keeps the debt and points at the repair thread', async () => {
     assert.match(debt(), /Codex rejected the last audit/, 'issues are not a pass')
 
     emit('codex_audit', { verdict: '', complete: false })
-    assert.match(debt(), /without a usable repair plan/, 'an unreadable audit does not count')
+    assert.match(debt(), /thread abc-123/, 'a result with no thread cannot overwrite the open repair')
 
     emit('codex_audit', { verdict: 'PASS', threadId: 'abc-123' })
     assert.equal(debt(), '', 'only a pass on the rejecting thread clears it')

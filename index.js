@@ -83,12 +83,13 @@ Its verdict decides what happens next, not whether the task continues: **a passi
 task, and any other verdict is the next instruction** — apply the repair plan, audit again with the
 same \`thread\`, and repeat until it passes. Budget is as many rounds as the repair plan needs: an
 extra round costs a minute, reporting a failing result as done is what this exists to prevent. Do
-not report completion, and do not ask the user to decide, on a failing verdict.`
+not report completion, and do not ask the user to decide, on a failing verdict. The exception above —
+explaining why you skipped a call — does not apply to a task already under an open audit: there, the
+repair and the re-audit are the work.`
 
 /** Closing shared by every combination of roles. */
 const POLICY_TAIL = `If you decide not to call one of them, say so and why when you report the result; silence is not a
-choice. That exception does not apply to a task already under an open audit: there, the repair and
-the re-audit are the work.`
+choice. Follow what Codex tells you, or tell the user why you are not.`
 
 /**
  * Prompt guidance for the roles that are currently on.
@@ -539,7 +540,11 @@ export async function apply(ctx, rawConfig) {
       const value = result?.value ?? {}
       const verdict = typeof value.verdict === 'string' ? value.verdict : ''
       const thread = typeof value.threadId === 'string' ? value.threadId : ''
-      if (verdict === 'PASS') {
+      const foreign = entry.repair !== null && entry.repair.thread !== '' && thread !== entry.repair.thread
+      if (foreign) {
+        // An audit of something else says nothing about the open rejection:
+        // neither its PASS nor its findings may overwrite the repair in progress.
+      } else if (verdict === 'PASS') {
         // Only the audit that answers this rejection can close it. A PASS from
         // another thread, or one that arrives while the rejecting thread is
         // unknown, says nothing about the rejected work.
