@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 /**
  * A React stand-in: the client module only needs element creation at load time,
@@ -80,6 +81,17 @@ test('the client module registers itself under the package name', () => {
   assert.equal(typeof module, 'object', 'importing the module only loads the bundle face')
 })
 
+test('the panel keeps no save or discard control', () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  // Every control writes itself, so a Save button would only ask the user to
+  // confirm what already happened. This guards against it creeping back with
+  // its translations, styles and helpers.
+  assert.doesNotMatch(source, /'save':/)
+  assert.doesNotMatch(source, /'revert':/)
+  assert.doesNotMatch(source, /cxa-button/)
+  assert.doesNotMatch(source, /formActions/)
+})
+
 test('the chip sits in the composer toolbar beside the input box', () => {
   const plugin = loaded[0].factory(requireStub)
   const { ctx, record } = fakeClient()
@@ -144,7 +156,7 @@ test('the dictionaries cover both languages and every visible label', () => {
   const { namespace, dictionaries } = record.dictionaries[0]
   assert.equal(namespace, 'codexAdvisor')
   assert.deepEqual(Object.keys(dictionaries).sort(), ['en', 'zh'])
-  const required = ['chip.label', 'supervise.label', 'audit.label', 'model.label', 'effort.label', 'save', 'saved']
+  const required = ['chip.label', 'supervise.label', 'audit.label', 'model.label', 'effort.label', 'saved']
   for (const key of required) {
     assert.equal(typeof dictionaries.en[key], 'string', `en is missing ${key}`)
     assert.equal(typeof dictionaries.zh[key], 'string', `zh is missing ${key}`)

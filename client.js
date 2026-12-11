@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
       'state.off': 'off',
       'state.pending': 'loading…',
       'state.failed': 'could not reach the host — click to retry',
+      'timeout.invalid': 'Enter a whole number of seconds between 5 and 1800.',
       'scope.session': 'The two switches below belong to this conversation.',
       'scope.missing': 'This page is not attached to a conversation, so it cannot change that conversation\'s switches. Open the chip beside the input box instead.',
       'scope.default': 'No conversation identified: these switches become the default for new ones.',
@@ -58,8 +59,6 @@ window.__ModuleLoader__.load({
       'executable.placeholder': 'Detect on PATH',
       'executable.hint': 'Leave empty unless detection fails.',
       'timeout.label': 'Timeout (seconds)',
-      'save': 'Save',
-      'revert': 'Discard',
       'saved': 'Saved',
       'error': 'Could not save',
       'detected': 'Executable: {path}',
@@ -77,6 +76,7 @@ window.__ModuleLoader__.load({
       'state.off': '已关闭',
       'state.pending': '读取中…',
       'state.failed': '无法连接宿主，点击重试',
+      'timeout.invalid': '请输入 5 到 1800 之间的整数秒。',
       'scope.session': '下面两个开关只属于当前会话。',
       'scope.missing': '这个面板没有关联到会话，无法修改该会话的开关；请在输入框旁的按钮里改。',
       'scope.default': '未识别到当前会话：这两个开关会作为新会话的默认值。',
@@ -96,8 +96,6 @@ window.__ModuleLoader__.load({
       'executable.placeholder': '自动在 PATH 中查找',
       'executable.hint': '自动检测失败时才需要填写。',
       'timeout.label': '超时（秒）',
-      'save': '保存',
-      'revert': '放弃修改',
       'saved': '已保存',
       'error': '保存失败',
       'detected': '可执行文件：{path}',
@@ -125,11 +123,6 @@ window.__ModuleLoader__.load({
 .cxa-advanced>summary::-webkit-details-marker{display:none}
 .cxa-advanced>summary::before{content:"▸ ";color:var(--dsw-alias-label-tertiary)}
 .cxa-advanced[open]>summary::before{content:"▾ "}
-.cxa-actions{display:flex;align-items:center;gap:8px;padding-top:2px}
-.cxa-button{height:28px;padding:0 14px;border-radius:var(--dsw-radius-sm);border:none;cursor:pointer;font:inherit;font-size:13px}
-.cxa-primary{background:var(--dsw-alias-button-info-fill);color:var(--dsw-alias-label-on-color)}
-.cxa-secondary{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
-.cxa-button:disabled{opacity:.45;cursor:default}
 .cxa-status{color:var(--dsw-alias-label-tertiary)}
 .cxa-error{color:var(--dsw-alias-state-error-primary,var(--dsw-alias-label-primary))}
 .cxa-meta{margin:0;color:var(--dsw-alias-label-tertiary);font-size:12px;word-break:break-all}
@@ -238,10 +231,12 @@ window.__ModuleLoader__.load({
      */
     function useCodexState(sessionId, scope = 'session') {
       const [state, setState] = React.useState(null)
-      // Only the fields the user actually edited, never a whole snapshot: a
-      // value that changed in another view stays fresh instead of becoming a
-      // stale edit that the next save would write back.
-      const [edits, setEdits] = React.useState({})
+      // What the user has asked for but the Host has not confirmed yet. The form
+      // renders accepted settings with this on top, so a click shows at once even
+      // while an earlier write is still in flight — and a click is never dropped.
+      const [pending, setPending] = React.useState({})
+      // Text being typed. It is not a change until it is committed on blur.
+      const [text, setText] = React.useState({})
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState({ kind: 'idle', text: '' })
       const [attempt, setAttempt] = React.useState(0)
@@ -249,9 +244,10 @@ window.__ModuleLoader__.load({
       // after the view moved to another conversation is dropped instead of
       // painting this one with the other one's switches.
       const generation = React.useRef(0)
-      // Orders the shared-field writes within one view, so a slow confirmation
-      // cannot overwrite a newer one.
-      const sequence = React.useRef(0)
+      // One ordered pipeline for both switches and shared fields: a slow
+      // confirmation can never repaint over a newer one.
+      const queue = React.useRef([])
+      const draining = React.useRef(false)
 
       /**
        * Whether a response still belongs to the view on screen.
@@ -268,8 +264,10 @@ window.__ModuleLoader__.load({
         const mine = generation.current
         // A different conversation has different switches, so this starts over
         // instead of showing the previous session's answer.
+        queue.current = []
         setState(null)
-        setEdits({})
+        setPending({})
+        setText({})
         rpc('GET', undefined, sessionId).then(next => {
           if (!live || !current(mine, next)) return
           setState(next)
@@ -289,58 +287,73 @@ window.__ModuleLoader__.load({
       // The payload may still belong to the conversation we just left, so a
       // mismatch counts as "not loaded" rather than as this conversation's state.
       const ready = state !== null && (state.session ?? null) === (sessionId ?? null)
-      const settings = ready ? { ...state.settings, ...edits } : null
-      const edit = changes => setEdits(previous => ({ ...previous, ...changes }))
+      const settings = ready ? { ...state.settings, ...pending } : null
 
-      // The switches are their own operation and save as soon as they are
-      // flipped. Staging them is what made a closed popover silently discard the
-      // change, which looked exactly like a switch turning itself off.
-      const saveRoles = patch => {
-        if (!ready || busy) return
-        const mine = generation.current
+      /** Run every queued write in order, one at a time. */
+      const drain = async () => {
+        if (draining.current) return
+        draining.current = true
         setBusy(true)
-        setNotice({ kind: 'idle', text: '' })
-        rpc('POST', { op: 'roles', session: sessionId, scope, patch }, sessionId).then(next => {
-          if (!current(mine, next)) return
-          // Only the accepted roles change; a staged model edit stays staged.
-          setState(next)
-          setNotice({ kind: 'saved', text: 'saved' })
-        }).catch(error => {
-          if (generation.current !== mine) return
-          setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
-        }).finally(() => {
-          if (generation.current === mine) setBusy(false)
-        })
+        try {
+          while (queue.current.length > 0) {
+            const operation = queue.current.shift()
+            const mine = generation.current
+            try {
+              const next = await rpc('POST', operation.body, sessionId)
+              if (generation.current !== mine) return
+              setState(next)
+              // Drop only the fields this write acknowledged, and only when they
+              // were not changed again while it was in flight.
+              setPending(previous => {
+                const copy = { ...previous }
+                for (const [key, value] of Object.entries(operation.fields)) {
+                  if (copy[key] === value) delete copy[key]
+                }
+                return copy
+              })
+              setNotice({ kind: 'saved', text: 'saved' })
+            } catch (error) {
+              if (generation.current !== mine) return
+              setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
+            }
+          }
+        } finally {
+          draining.current = false
+          setBusy(false)
+        }
       }
 
-      // A change to a select is unambiguous, so it is written at once. Text
-      // fields still wait for blur: typing "20" into a timeout should not store
-      // "2" on the way.
-      const saveNow = changes => {
-        if (!ready) return
-        const mine = generation.current
-        const ticket = sequence.current + 1
-        sequence.current = ticket
-        const merged = { ...edits, ...changes }
-        setEdits(merged)
-        setBusy(true)
-        setNotice({ kind: 'idle', text: '' })
-        rpc('POST', { op: 'save', session: sessionId, patch: merged }, sessionId).then(next => {
-          // Only the newest request may paint the form; an older confirmation
-          // arriving later must not put its value back.
-          if (!current(mine, next) || ticket !== sequence.current) return
-          setState(next)
-          setEdits({})
-          setNotice({ kind: 'saved', text: 'saved' })
-        }).catch(error => {
-          if (generation.current !== mine || ticket !== sequence.current) return
-          setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
-        }).finally(() => {
-          if (generation.current === mine && ticket === sequence.current) setBusy(false)
+      /**
+       * Record an intent and write it.
+       * @param {'roles'|'save'} kind - which operation the route should run.
+       * @param {object} fields - the fields to write.
+       * @returns {void}
+       */
+      const commit = (kind, fields) => {
+        if (!ready || Object.keys(fields).length === 0) return
+        setPending(previous => ({ ...previous, ...fields }))
+        queue.current.push({
+          fields,
+          body: kind === 'roles'
+            ? { op: 'roles', session: sessionId, scope, patch: fields }
+            : { op: 'save', session: sessionId, patch: fields },
         })
+        void drain()
       }
 
-      return { state, ready, settings, busy, notice, saveNow, saveRoles, retry, edit }
+      return {
+        state,
+        ready,
+        settings,
+        text,
+        setText,
+        busy,
+        notice,
+        retry,
+        report: message => setNotice({ kind: 'error', text: message }),
+        setRoles: fields => commit('roles', fields),
+        commitShared: fields => commit('save', fields),
+      }
     }
 
     /**
@@ -349,7 +362,7 @@ window.__ModuleLoader__.load({
      * @returns {object} a fragment of form rows.
      */
     function formFields(options) {
-      const { t, settings, detected, models, patch, onRole, onCommit } = options
+      const { t, settings, detected, models, patch, onRole, onCommit, text, setText, onInvalid } = options
       const inheritedModel = typeof detected.model === 'string' && detected.model !== '' ? detected.model : 'Codex'
       const inheritedEffort = typeof detected.effort === 'string' && detected.effort !== '' ? detected.effort : t('effort.missing')
       const efforts = effortsFor(models, settings.model, detected.model ?? '')
@@ -400,10 +413,18 @@ window.__ModuleLoader__.load({
               h('input', {
                 className: 'cxa-input',
                 type: 'text',
-                value: settings.executable,
+                value: text?.executable ?? settings.executable,
                 placeholder: t('executable.placeholder'),
-                onChange: event => patch({ executable: event.target.value }),
-                onBlur: event => onCommit({ executable: event.target.value }),
+                onChange: event => setText(previous => ({ ...previous, executable: event.target.value })),
+                onBlur: event => {
+                  const value = event.target.value.trim()
+                  setText(previous => {
+                    const next = { ...previous }
+                    delete next.executable
+                    return next
+                  })
+                  if (value !== settings.executable) onCommit({ executable: value })
+                },
               })),
             h('p', { className: 'cxa-hint' }, t('executable.hint'))),
           h('div', { className: 'cxa-row' },
@@ -413,14 +434,24 @@ window.__ModuleLoader__.load({
               type: 'number',
               min: 5,
               max: 1800,
-              value: Math.round(settings.timeoutMs / 1000),
-              onChange: event => {
-                const seconds = Number(event.target.value)
-                if (Number.isFinite(seconds)) patch({ timeoutMs: Math.round(seconds) * 1000 })
-              },
+              value: text?.timeout ?? String(Math.round(settings.timeoutMs / 1000)),
+              onChange: event => setText(previous => ({ ...previous, timeout: event.target.value })),
               onBlur: event => {
-                const seconds = Number(event.target.value)
-                if (Number.isFinite(seconds)) onCommit({ timeoutMs: Math.round(seconds) * 1000 })
+                const raw = event.target.value.trim()
+                const seconds = Number(raw)
+                const valid = raw !== '' && Number.isFinite(seconds) && seconds >= 5 && seconds <= 1800
+                if (!valid) {
+                  // Keep the typed text so it can be corrected; do not store a
+                  // value the Host would clamp into something the user never saw.
+                  onInvalid(t('timeout.invalid'))
+                  return
+                }
+                setText(previous => {
+                  const next = { ...previous }
+                  delete next.timeout
+                  return next
+                })
+                if (Math.round(seconds) * 1000 !== settings.timeoutMs) onCommit({ timeoutMs: Math.round(seconds) * 1000 })
               },
             })),
           ))
@@ -474,13 +505,22 @@ window.__ModuleLoader__.load({
           : t('summary.on', { roles, model: settings.model !== '' ? settings.model : inheritedModel, effort: settings.reasoningEffort !== '' ? settings.reasoningEffort : inheritedEffort }))
       }
 
-      const patch = changes => flow.edit(changes)
       const executable = detected.executable ?? {}
 
       return h('div', { className: 'cxa-root' },
         h('style', null, CSS),
         h('p', { className: 'cxa-intro' }, t('intro')),
-        formFields({ t, settings, detected, models, patch, onRole: flow.saveRoles, onCommit: flow.saveNow }),
+        formFields({
+          t,
+          settings,
+          detected,
+          models,
+          text: flow.text,
+          setText: flow.setText,
+          onRole: flow.setRoles,
+          onCommit: flow.commitShared,
+          onInvalid: flow.report,
+        }),
         formStatus({
           t,
           notice: flow.notice.kind === 'saved' ? { kind: 'saved', text: '' } : flow.notice,
@@ -566,8 +606,6 @@ window.__ModuleLoader__.load({
         return h('span', { ref: rootRef, style: { anchorName: anchorId, display: 'inline-flex' } }, h('style', null, CSS), chip)
       }
 
-      const patch = changes => flow.edit(changes)
-
       return h('span', { ref: rootRef, style: { anchorName: anchorId, display: 'inline-flex' } },
         h('style', null, CSS),
         chip,
@@ -583,7 +621,17 @@ window.__ModuleLoader__.load({
         settings === null || sessionId === undefined
           ? h('p', { className: 'cxa-meta' }, t('loading'))
           : h(React.Fragment, null,
-            formFields({ t, settings, detected, models, patch, onRole: flow.saveRoles, onCommit: flow.saveNow }),
+        formFields({
+          t,
+          settings,
+          detected,
+          models,
+          text: flow.text,
+          setText: flow.setText,
+          onRole: flow.setRoles,
+          onCommit: flow.commitShared,
+          onInvalid: flow.report,
+        }),
             formStatus({
               t,
               notice: flow.notice.kind === 'saved' ? { kind: 'saved', text: '' } : flow.notice,
