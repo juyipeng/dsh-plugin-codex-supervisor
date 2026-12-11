@@ -242,25 +242,44 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState({ kind: 'idle', text: '' })
       const [attempt, setAttempt] = React.useState(0)
+      // Every load or save belongs to one generation. A response that arrives
+      // after the view moved to another conversation is dropped instead of
+      // painting this one with the other one's switches.
+      const generation = React.useRef(0)
+
+      /**
+       * Whether a response still belongs to the view on screen.
+       * @param {number} mine - generation captured when the request started.
+       * @param {object} next - the payload that came back.
+       * @returns {boolean} true when this response is current.
+       */
+      const current = (mine, next) => generation.current === mine
+        && (next?.session ?? null) === (sessionId ?? null)
 
       React.useEffect(() => {
         let live = true
+        generation.current += 1
+        const mine = generation.current
         // A different conversation has different switches, so this starts over
         // instead of showing the previous session's answer.
         setState(null)
         setDraft(null)
         rpc('GET', undefined, sessionId).then(next => {
-          if (!live) return
+          if (!live || !current(mine, next)) return
           setState(next)
           setDraft(next.settings)
         }).catch(error => {
-          if (!live) return
+          if (!live || generation.current !== mine) return
           setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
         })
         return () => { live = false }
       }, [sessionId, attempt])
 
-      const retry = () => setAttempt(value => value + 1)
+      const retry = () => {
+        // Retrying is a new attempt, so it must look pending again, not failed.
+        setNotice({ kind: 'idle', text: '' })
+        setAttempt(value => value + 1)
+      }
       const settings = draft ?? state?.settings ?? null
 
       // Shared settings (model, effort, executable, timeout) save together, and
@@ -273,9 +292,11 @@ window.__ModuleLoader__.load({
           if (JSON.stringify(settings[key]) !== JSON.stringify(state.settings[key])) changed[key] = settings[key]
         }
         if (Object.keys(changed).length === 0) return
+        const mine = generation.current
         setBusy(true)
         setNotice({ kind: 'idle', text: '' })
         rpc('POST', { op: 'save', session: sessionId, patch: changed }, sessionId).then(next => {
+          if (!current(mine, next)) return
           setState(next)
           setDraft(next.settings)
           setNotice({ kind: 'saved', text: 'saved' })
@@ -288,11 +309,19 @@ window.__ModuleLoader__.load({
       // flipped. Staging them is what made a closed popover silently discard the
       // change, which looked exactly like a switch turning itself off.
       const saveRoles = patch => {
+        const mine = generation.current
         setBusy(true)
         setNotice({ kind: 'idle', text: '' })
         rpc('POST', { op: 'roles', session: sessionId, scope, patch }, sessionId).then(next => {
+          if (!current(mine, next)) return
           setState(next)
-          setDraft(next.settings)
+          // Only the switches are replaced: a model or timeout edit staged in the
+          // same form must survive a role confirmation.
+          setDraft(previous => previous === null ? next.settings : {
+            ...previous,
+            supervise: next.settings.supervise,
+            audit: next.settings.audit,
+          })
           setNotice({ kind: 'saved', text: 'saved' })
         }).catch(error => {
           setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })

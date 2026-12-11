@@ -28,6 +28,57 @@ test('the two switches are remembered per session', async () => {
   }
 })
 
+test('a conversation keeps its pair when the default changes later', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-sessions-'))
+  try {
+    const store = new SessionRoleStore(home)
+    await store.load()
+    const before = { ...DEFAULTS }
+    await store.ensure('session-b', before)
+
+    // The profile default is edited after B already existed.
+    const after = { ...DEFAULTS, supervise: false, audit: false }
+    assert.equal(store.resolve('session-b', after).supervise, true, 'B was seeded before the edit')
+    assert.equal(store.resolve('session-b', after).audit, true)
+    assert.equal(store.resolve('session-c', after).supervise, false, 'a new conversation takes the new default')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('an older one-switch record is completed once, not left drifting', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-sessions-'))
+  try {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'sessions.json'), JSON.stringify({ version: 1, sessions: { legacy: { supervise: false } } }))
+    const store = new SessionRoleStore(home)
+    await store.load()
+    await store.ensure('legacy', { ...DEFAULTS })
+
+    const later = { ...DEFAULTS, audit: false }
+    assert.equal(store.resolve('legacy', later).supervise, false, 'the explicit value survives')
+    assert.equal(store.resolve('legacy', later).audit, true, 'the missing half was filled before the edit')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('later saves do not evict an older conversation', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-sessions-'))
+  try {
+    const store = new SessionRoleStore(home)
+    await store.load()
+    await store.save('first', { supervise: false }, { ...DEFAULTS })
+    for (let index = 0; index < 8; index += 1) await store.save(`filler-${index}`, { audit: false }, { ...DEFAULTS })
+
+    const reloaded = new SessionRoleStore(home)
+    await reloaded.load()
+    assert.equal(reloaded.resolve('first', { ...DEFAULTS }).supervise, false, 'an accepted choice is never dropped by count')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('a session without an id cannot store switches', async () => {
   const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-sessions-'))
   try {

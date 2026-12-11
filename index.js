@@ -357,6 +357,9 @@ export async function apply(ctx, rawConfig) {
    * @returns {Promise<object>} the canonical tool value.
    */
   async function runRole(spec) {
+    // A conversation that reached a tool before any event was recorded still
+    // gets its pair before the switches are read.
+    await sessions.ensure(spec.exec?.agent?.session?.id, store.current()).catch(() => {})
     const active = settingsFor(spec.exec?.agent?.session)
     if (!active[spec.flag]) {
       throw new Error(spec.flag === 'audit'
@@ -550,6 +553,10 @@ export async function apply(ctx, rawConfig) {
   ctx.on('session/event', (session, event) => {
     if (session === null || typeof session !== 'object') return
     if (event === null || typeof event !== 'object') return
+    // The first event of a conversation gives it its own switch pair. Without
+    // this, editing the default later would move a conversation that already
+    // existed, which is the drift this per-session store exists to stop.
+    void sessions.ensure(session.id, store.current()).catch(() => {})
     if (event.type === 'user/message') {
       if (event.data?.source?.kind === 'user') planning.set(session, true)
     } else if (event.type === 'turn/end') {
