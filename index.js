@@ -16,6 +16,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { detectCodexModels } from './lib/catalog.js'
 import { locateCodex, runConsult } from './lib/codex.js'
@@ -308,6 +309,38 @@ export async function apply(ctx, rawConfig) {
   // while the next does not. Model, effort and timeout stay profile-wide.
   const sessions = new SessionRoleStore(stateDir)
   await sessions.load()
+  /**
+   * Freeze the switches of every conversation that already exists.
+   *
+   * A conversation that never opened the panel would otherwise keep following
+   * the profile default, so editing the default later would move a conversation
+   * that was already there. Seeding reads the defaults once, at startup, before
+   * any edit can change them.
+   * @returns {Promise<void>}
+   */
+  const seedKnownSessions = async () => {
+    const root = join(resolveHarnessHome(), 'sessions')
+    let workspaces
+    try {
+      workspaces = await readdir(root, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const workspace of workspaces) {
+      if (!workspace.isDirectory()) continue
+      let entries
+      try {
+        entries = await readdir(join(root, workspace.name), { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue
+        await sessions.ensure(entry.name, store.current()).catch(() => {})
+      }
+    }
+  }
+  await seedKnownSessions().catch(() => {})
   /**
    * Settings that apply to one session.
    * @param {{id?: string}|undefined} session - the agent's session.

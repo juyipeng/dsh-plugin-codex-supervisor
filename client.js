@@ -238,7 +238,10 @@ window.__ModuleLoader__.load({
      */
     function useCodexState(sessionId, scope = 'session') {
       const [state, setState] = React.useState(null)
-      const [draft, setDraft] = React.useState(null)
+      // Only the fields the user actually edited, never a whole snapshot: a
+      // value that changed in another view stays fresh instead of becoming a
+      // stale edit that the next save would write back.
+      const [edits, setEdits] = React.useState({})
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState({ kind: 'idle', text: '' })
       const [attempt, setAttempt] = React.useState(0)
@@ -263,11 +266,10 @@ window.__ModuleLoader__.load({
         // A different conversation has different switches, so this starts over
         // instead of showing the previous session's answer.
         setState(null)
-        setDraft(null)
+        setEdits({})
         rpc('GET', undefined, sessionId).then(next => {
           if (!live || !current(mine, next)) return
           setState(next)
-          setDraft(next.settings)
         }).catch(error => {
           if (!live || generation.current !== mine) return
           setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
@@ -280,60 +282,62 @@ window.__ModuleLoader__.load({
         setNotice({ kind: 'idle', text: '' })
         setAttempt(value => value + 1)
       }
-      const settings = draft ?? state?.settings ?? null
+
+      // The payload may still belong to the conversation we just left, so a
+      // mismatch counts as "not loaded" rather than as this conversation's state.
+      const ready = state !== null && (state.session ?? null) === (sessionId ?? null)
+      const settings = ready ? { ...state.settings, ...edits } : null
+      const dirty = Object.keys(edits).length > 0
+      const edit = changes => setEdits(previous => ({ ...previous, ...changes }))
 
       // Shared settings (model, effort, executable, timeout) save together, and
-      // only the fields that actually changed: sending the whole draft is how a
-      // stale form used to replay an old value over a newer one.
+      // only the edited fields are sent: a stale form cannot replay an old value
+      // over a newer one.
       const save = () => {
-        if (settings === null || state === null) return
-        const changed = {}
-        for (const key of Object.keys(settings)) {
-          if (JSON.stringify(settings[key]) !== JSON.stringify(state.settings[key])) changed[key] = settings[key]
-        }
-        if (Object.keys(changed).length === 0) return
+        if (!ready || Object.keys(edits).length === 0) return
         const mine = generation.current
         setBusy(true)
         setNotice({ kind: 'idle', text: '' })
-        rpc('POST', { op: 'save', session: sessionId, patch: changed }, sessionId).then(next => {
+        rpc('POST', { op: 'save', session: sessionId, patch: edits }, sessionId).then(next => {
           if (!current(mine, next)) return
           setState(next)
-          setDraft(next.settings)
+          setEdits({})
           setNotice({ kind: 'saved', text: 'saved' })
         }).catch(error => {
+          if (generation.current !== mine) return
           setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
-        }).finally(() => { setBusy(false) })
+        }).finally(() => {
+          if (generation.current === mine) setBusy(false)
+        })
       }
 
       // The switches are their own operation and save as soon as they are
       // flipped. Staging them is what made a closed popover silently discard the
       // change, which looked exactly like a switch turning itself off.
       const saveRoles = patch => {
+        if (!ready || busy) return
         const mine = generation.current
         setBusy(true)
         setNotice({ kind: 'idle', text: '' })
         rpc('POST', { op: 'roles', session: sessionId, scope, patch }, sessionId).then(next => {
           if (!current(mine, next)) return
+          // Only the accepted roles change; a staged model edit stays staged.
           setState(next)
-          // Only the switches are replaced: a model or timeout edit staged in the
-          // same form must survive a role confirmation.
-          setDraft(previous => previous === null ? next.settings : {
-            ...previous,
-            supervise: next.settings.supervise,
-            audit: next.settings.audit,
-          })
           setNotice({ kind: 'saved', text: 'saved' })
         }).catch(error => {
+          if (generation.current !== mine) return
           setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
-        }).finally(() => { setBusy(false) })
+        }).finally(() => {
+          if (generation.current === mine) setBusy(false)
+        })
       }
 
       const discard = () => {
-        setDraft(state?.settings ?? null)
+        setEdits({})
         setNotice({ kind: 'idle', text: '' })
       }
 
-      return { state, settings, busy, notice, save, saveRoles, discard, retry, setDraft, setNotice }
+      return { state, ready, settings, edits, dirty, busy, notice, save, saveRoles, discard, retry, edit, setNotice }
     }
 
     /**
@@ -461,8 +465,8 @@ window.__ModuleLoader__.load({
           : t('summary.on', { roles, model: settings.model !== '' ? settings.model : inheritedModel, effort: settings.reasoningEffort !== '' ? settings.reasoningEffort : inheritedEffort }))
       }
 
-      const patch = changes => flow.setDraft({ ...settings, ...changes })
-      const dirty = JSON.stringify(settings) !== JSON.stringify(flow.state.settings)
+      const patch = changes => flow.edit(changes)
+      const dirty = flow.dirty
       const executable = detected.executable ?? {}
 
       return h('div', { className: 'cxa-root' },
@@ -521,7 +525,7 @@ window.__ModuleLoader__.load({
         }
       }, [open])
 
-      const accepted = flow.state?.settings ?? null
+      const accepted = flow.ready ? flow.state.settings : null
       const settings = flow.settings ?? accepted
       // The chip reflects accepted settings, never a staged draft: it must not
       // look enabled because someone moved a switch they have not saved.
@@ -558,8 +562,8 @@ window.__ModuleLoader__.load({
         return h('span', { ref: rootRef, style: { anchorName: anchorId, display: 'inline-flex' } }, h('style', null, CSS), chip)
       }
 
-      const patch = changes => flow.setDraft({ ...settings, ...changes })
-      const dirty = accepted !== null && JSON.stringify(settings) !== JSON.stringify(accepted)
+      const patch = changes => flow.edit(changes)
+      const dirty = flow.dirty
 
       return h('span', { ref: rootRef, style: { anchorName: anchorId, display: 'inline-flex' } },
         h('style', null, CSS),
