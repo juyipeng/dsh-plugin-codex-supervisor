@@ -235,11 +235,15 @@ window.__ModuleLoader__.load({
      */
     const writer = (() => {
       const queue = []
+      // One key per conversation, plus one for the profile defaults, and every
+      // mounted view that shows that key is told the result.
       const listeners = new Map()
       let draining = false
+      const keyOf = sessionId => (typeof sessionId === 'string' && sessionId !== '' ? sessionId : '')
       const notify = (sessionId, message) => {
-        const handler = listeners.get(sessionId)
-        if (handler !== undefined) handler(message)
+        const handlers = listeners.get(keyOf(sessionId))
+        if (handlers === undefined) return
+        for (const handler of [...handlers]) handler(message)
       }
       const drain = async () => {
         if (draining) return
@@ -264,15 +268,19 @@ window.__ModuleLoader__.load({
       }
       return {
         /**
-         * Hear the results for one conversation.
+         * Hear the results for one conversation, or for the profile defaults.
          * @param {string|undefined} sessionId - the conversation.
          * @param {(message: object) => void} handler - receives each result.
          * @returns {() => void} unsubscribe.
          */
         listen(sessionId, handler) {
-          listeners.set(sessionId, handler)
+          const key = keyOf(sessionId)
+          const handlers = listeners.get(key) ?? new Set()
+          handlers.add(handler)
+          listeners.set(key, handlers)
           return () => {
-            if (listeners.get(sessionId) === handler) listeners.delete(sessionId)
+            handlers.delete(handler)
+            if (handlers.size === 0) listeners.delete(key)
           }
         },
         /**
@@ -299,6 +307,10 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = React.useState({})
       // Text being typed. It is not a change until it is committed on blur.
       const [text, setText] = React.useState({})
+      // Fields whose last write was rejected, so the panel never claims a value
+      // it does not have, and so an unrelated success cannot wipe the message.
+      const [failed, setFailed] = React.useState({})
+      const failedRef = React.useRef({})
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState({ kind: 'idle', text: '' })
       const [attempt, setAttempt] = React.useState(0)
@@ -346,13 +358,12 @@ window.__ModuleLoader__.load({
       const ready = state !== null && (state.session ?? null) === (sessionId ?? null)
       const settings = ready ? { ...state.settings, ...pending } : null
 
-      /** Results for this conversation, including ones queued before we mounted. */
+      /** Results for this view, including ones queued before we mounted. */
       React.useEffect(() => {
-        if (sessionId === undefined) return undefined
         return writer.listen(sessionId, message => {
           setBusy(false)
           if (message.kind === 'ok') {
-            if ((message.next?.session ?? null) !== sessionId) return
+            if ((message.next?.session ?? null) !== (sessionId ?? null)) return
             setState(message.next)
             // Drop only the fields this write acknowledged, and only when they
             // were not changed again while it was in flight.
@@ -363,16 +374,27 @@ window.__ModuleLoader__.load({
               }
               return copy
             })
-            setNotice({ kind: 'saved', text: 'saved' })
+            const remaining = { ...failedRef.current }
+            for (const key of Object.keys(message.operation.fields)) delete remaining[key]
+            failedRef.current = remaining
+            setFailed(remaining)
+            const first = Object.keys(remaining)[0]
+            setNotice(first === undefined
+              ? { kind: 'saved', text: 'saved' }
+              : { kind: 'error', text: remaining[first] })
             return
           }
           // A rejected write must not keep looking saved: put the accepted value
-          // back and say what happened.
+          // back, remember why, and keep saying so until that field is fixed.
           setPending(previous => {
             const copy = { ...previous }
             for (const key of Object.keys(message.operation.fields)) delete copy[key]
             return copy
           })
+          const failedNow = { ...failedRef.current }
+          for (const key of Object.keys(message.operation.fields)) failedNow[key] = message.message
+          failedRef.current = failedNow
+          setFailed(failedNow)
           setNotice({ kind: 'error', text: message.message })
         })
       }, [sessionId])
@@ -411,6 +433,11 @@ window.__ModuleLoader__.load({
       const commit = (kind, fields) => {
         if (!ready || Object.keys(fields).length === 0) return
         setPending(previous => ({ ...previous, ...fields }))
+        // Retrying a field clears its failure until the retry answers.
+        const remaining = { ...failedRef.current }
+        for (const key of Object.keys(fields)) delete remaining[key]
+        failedRef.current = remaining
+        setFailed(remaining)
         setBusy(true)
         writer.push({
           sessionId,
@@ -635,20 +662,28 @@ window.__ModuleLoader__.load({
       const panelRef = React.useRef(null)
 
       // Leaving the panel keeps a typed edit: closing commits what is valid and
-      // leaves an invalid field visible with its message instead of dropping it.
+      // keeps the form open with its message when it is not.
       const close = () => {
-        if (flow.commitText() === false) flow.report(t('timeout.invalid'))
+        if (flow.commitText() === false) {
+          flow.report(t('timeout.invalid'))
+          return false
+        }
         setOpen(false)
+        return true
       }
+      // The document listeners are registered once per opening, but they must act
+      // on the draft as it is *now*, so they go through the latest close.
+      const closeRef = React.useRef(close)
+      closeRef.current = close
 
       React.useEffect(() => {
         if (!open) return undefined
         const onPointer = event => {
           if (rootRef.current?.contains(event.target) === true) return
           if (panelRef.current?.contains(event.target) === true) return
-          close()
+          closeRef.current()
         }
-        const onKey = event => { if (event.key === 'Escape') close() }
+        const onKey = event => { if (event.key === 'Escape') closeRef.current() }
         document.addEventListener('pointerdown', onPointer, true)
         document.addEventListener('keydown', onKey)
         return () => {
@@ -680,7 +715,14 @@ window.__ModuleLoader__.load({
         title: t('chip.title', {
           state: pending ? t('state.pending') : failed ? t('state.failed') : enabled ? activeRoles : t('state.off'),
         }),
-        onClick: () => { if (failed) flow.retry(); setOpen(value => !value) },
+        onClick: () => {
+          if (open) {
+            closeRef.current()
+            return
+          }
+          if (failed) flow.retry()
+          setOpen(true)
+        },
       },
       h('span', null, t('chip.label')),
       h('span', { className: 'cxa-chip-chevron', 'aria-hidden': true },
