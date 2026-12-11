@@ -249,6 +249,9 @@ window.__ModuleLoader__.load({
       // after the view moved to another conversation is dropped instead of
       // painting this one with the other one's switches.
       const generation = React.useRef(0)
+      // Orders the shared-field writes within one view, so a slow confirmation
+      // cannot overwrite a newer one.
+      const sequence = React.useRef(0)
 
       /**
        * Whether a response still belongs to the view on screen.
@@ -287,29 +290,7 @@ window.__ModuleLoader__.load({
       // mismatch counts as "not loaded" rather than as this conversation's state.
       const ready = state !== null && (state.session ?? null) === (sessionId ?? null)
       const settings = ready ? { ...state.settings, ...edits } : null
-      const dirty = Object.keys(edits).length > 0
       const edit = changes => setEdits(previous => ({ ...previous, ...changes }))
-
-      // Shared settings (model, effort, executable, timeout) save together, and
-      // only the edited fields are sent: a stale form cannot replay an old value
-      // over a newer one.
-      const save = () => {
-        if (!ready || Object.keys(edits).length === 0) return
-        const mine = generation.current
-        setBusy(true)
-        setNotice({ kind: 'idle', text: '' })
-        rpc('POST', { op: 'save', session: sessionId, patch: edits }, sessionId).then(next => {
-          if (!current(mine, next)) return
-          setState(next)
-          setEdits({})
-          setNotice({ kind: 'saved', text: 'saved' })
-        }).catch(error => {
-          if (generation.current !== mine) return
-          setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
-        }).finally(() => {
-          if (generation.current === mine) setBusy(false)
-        })
-      }
 
       // The switches are their own operation and save as soon as they are
       // flipped. Staging them is what made a closed popover silently discard the
@@ -332,12 +313,34 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const discard = () => {
-        setEdits({})
+      // A change to a select is unambiguous, so it is written at once. Text
+      // fields still wait for blur: typing "20" into a timeout should not store
+      // "2" on the way.
+      const saveNow = changes => {
+        if (!ready) return
+        const mine = generation.current
+        const ticket = sequence.current + 1
+        sequence.current = ticket
+        const merged = { ...edits, ...changes }
+        setEdits(merged)
+        setBusy(true)
         setNotice({ kind: 'idle', text: '' })
+        rpc('POST', { op: 'save', session: sessionId, patch: merged }, sessionId).then(next => {
+          // Only the newest request may paint the form; an older confirmation
+          // arriving later must not put its value back.
+          if (!current(mine, next) || ticket !== sequence.current) return
+          setState(next)
+          setEdits({})
+          setNotice({ kind: 'saved', text: 'saved' })
+        }).catch(error => {
+          if (generation.current !== mine || ticket !== sequence.current) return
+          setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
+        }).finally(() => {
+          if (generation.current === mine && ticket === sequence.current) setBusy(false)
+        })
       }
 
-      return { state, ready, settings, edits, dirty, busy, notice, save, saveRoles, discard, retry, edit, setNotice }
+      return { state, ready, settings, busy, notice, saveNow, saveRoles, retry, edit }
     }
 
     /**
@@ -346,7 +349,7 @@ window.__ModuleLoader__.load({
      * @returns {object} a fragment of form rows.
      */
     function formFields(options) {
-      const { t, settings, detected, models, patch, onRole } = options
+      const { t, settings, detected, models, patch, onRole, onCommit } = options
       const inheritedModel = typeof detected.model === 'string' && detected.model !== '' ? detected.model : 'Codex'
       const inheritedEffort = typeof detected.effort === 'string' && detected.effort !== '' ? detected.effort : t('effort.missing')
       const efforts = effortsFor(models, settings.model, detected.model ?? '')
@@ -374,7 +377,7 @@ window.__ModuleLoader__.load({
                 // on the Host; clear it here so the form cannot show a dead choice.
                 const compatible = settings.reasoningEffort === ''
                   || effortsFor(models, model, detected.model ?? '').includes(settings.reasoningEffort)
-                patch(compatible ? { model } : { model, reasoningEffort: '' })
+                onCommit(compatible ? { model } : { model, reasoningEffort: '' })
               },
             },
             h('option', { value: '' }, t('model.inherit', { model: inheritedModel })),
@@ -385,7 +388,7 @@ window.__ModuleLoader__.load({
             h('select', {
               className: 'cxa-select',
               value: settings.reasoningEffort,
-              onChange: event => patch({ reasoningEffort: event.target.value }),
+              onChange: event => onCommit({ reasoningEffort: event.target.value }),
             },
             h('option', { value: '' }, t('effort.inherit', { effort: inheritedEffort })),
             efforts.map(effort => h('option', { key: effort, value: effort }, effort))))),
@@ -400,6 +403,7 @@ window.__ModuleLoader__.load({
                 value: settings.executable,
                 placeholder: t('executable.placeholder'),
                 onChange: event => patch({ executable: event.target.value }),
+                onBlur: event => onCommit({ executable: event.target.value }),
               })),
             h('p', { className: 'cxa-hint' }, t('executable.hint'))),
           h('div', { className: 'cxa-row' },
@@ -414,22 +418,27 @@ window.__ModuleLoader__.load({
                 const seconds = Number(event.target.value)
                 if (Number.isFinite(seconds)) patch({ timeoutMs: Math.round(seconds) * 1000 })
               },
+              onBlur: event => {
+                const seconds = Number(event.target.value)
+                if (Number.isFinite(seconds)) onCommit({ timeoutMs: Math.round(seconds) * 1000 })
+              },
             })),
           ))
     }
 
     /**
-     * Save/discard row plus its status text.
+     * The one line that reports whether the last change reached the Host.
+     *
+     * There is no Save button: every control writes itself, so a second button
+     * would only ask the user to confirm what already happened.
      * @param {object} options - render inputs.
-     * @returns {object} React element.
+     * @returns {object|null} React element, or null when there is nothing to say.
      */
-    function formActions(options) {
-      const { t, dirty, busy, notice, onSave, onDiscard } = options
+    function formStatus(options) {
+      const { t, notice } = options
       const text = notice.kind === 'idle' ? '' : notice.kind === 'saved' ? t('saved') : `${t('error')}: ${notice.text}`
-      return h('div', { className: 'cxa-actions' },
-        h('button', { type: 'button', className: 'cxa-button cxa-primary', disabled: !dirty || busy, onClick: onSave }, t('save')),
-        h('button', { type: 'button', className: 'cxa-button cxa-secondary', disabled: !dirty || busy, onClick: onDiscard }, t('revert')),
-        h('span', { className: notice.kind === 'error' ? 'cxa-status cxa-error' : 'cxa-status' }, text))
+      if (text === '') return null
+      return h('p', { className: notice.kind === 'error' ? 'cxa-meta cxa-error' : 'cxa-meta cxa-status' }, text)
     }
 
     /**
@@ -466,20 +475,15 @@ window.__ModuleLoader__.load({
       }
 
       const patch = changes => flow.edit(changes)
-      const dirty = flow.dirty
       const executable = detected.executable ?? {}
 
       return h('div', { className: 'cxa-root' },
         h('style', null, CSS),
         h('p', { className: 'cxa-intro' }, t('intro')),
-        formFields({ t, settings, detected, models, patch, onRole: flow.saveRoles }),
-        formActions({
+        formFields({ t, settings, detected, models, patch, onRole: flow.saveRoles, onCommit: flow.saveNow }),
+        formStatus({
           t,
-          dirty,
-          busy: flow.busy,
           notice: flow.notice.kind === 'saved' ? { kind: 'saved', text: '' } : flow.notice,
-          onSave: flow.save,
-          onDiscard: flow.discard,
         }),
         h('p', { className: 'cxa-meta' },
           executable.path === undefined
@@ -563,7 +567,6 @@ window.__ModuleLoader__.load({
       }
 
       const patch = changes => flow.edit(changes)
-      const dirty = flow.dirty
 
       return h('span', { ref: rootRef, style: { anchorName: anchorId, display: 'inline-flex' } },
         h('style', null, CSS),
@@ -580,14 +583,10 @@ window.__ModuleLoader__.load({
         settings === null || sessionId === undefined
           ? h('p', { className: 'cxa-meta' }, t('loading'))
           : h(React.Fragment, null,
-            formFields({ t, settings, detected, models, patch, onRole: flow.saveRoles }),
-            formActions({
+            formFields({ t, settings, detected, models, patch, onRole: flow.saveRoles, onCommit: flow.saveNow }),
+            formStatus({
               t,
-              dirty,
-              busy: flow.busy,
               notice: flow.notice.kind === 'saved' ? { kind: 'saved', text: '' } : flow.notice,
-              onSave: flow.save,
-              onDiscard: flow.discard,
             }))))
     }
 
