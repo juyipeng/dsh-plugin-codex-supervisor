@@ -68,7 +68,7 @@ A clone updates with `git pull` followed by toggling the plugin's row in **Setti
 
 Click the Codex chip beside the input box, or open the plugin's page under **Settings → Plugins**. Supervisor and Auditor are independent: either one alone, both, or neither. With both off the plugin injects no prompt text and exposes no tools.
 
-The two switches belong to **the conversation you are in**: turning them off in one conversation leaves the others alone, and the last choice also becomes the default a new conversation starts from. Model, reasoning effort, executable and timeout are profile-wide.
+The two switches belong to **the conversation you are in**: each conversation keeps its own answer, so turning them off in one leaves every other conversation alone. A conversation that has never been changed follows the default, which is what the plugin's page edits for new conversations. Model, reasoning effort, executable and timeout are profile-wide.
 
 | Control | Effect |
 |---|---|

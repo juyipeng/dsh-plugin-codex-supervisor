@@ -158,7 +158,7 @@ test('each role has its own switch, and both off leaves no trace', async () => {
     const route = record.routes[0]
     const save = patch => call(route, new Request(`http://127.0.0.1${ROUTE_PATH}`, {
       method: 'POST',
-      body: JSON.stringify({ op: 'save', patch }),
+      body: JSON.stringify({ op: 'roles', scope: 'default', patch }),
     }))
 
     await save({ supervise: false })
@@ -429,7 +429,7 @@ test('supervision alone never mentions auditing', async () => {
     await plugin.apply(ctx, {})
     await call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`, {
       method: 'POST',
-      body: JSON.stringify({ op: 'save', patch: { audit: false } }),
+      body: JSON.stringify({ op: 'roles', scope: 'default', patch: { audit: false } }),
     }))
     const policy = String(record.sections[0].text())
     assert.match(policy, /codex_supervise/)
@@ -570,15 +570,15 @@ test('one conversation can switch the roles off without touching another', async
     const plugin = await loadPlugin()
     const { ctx, record } = fakeHost()
     await plugin.apply(ctx, {})
-    const post = (query, patch) => call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}${query}`, {
+    const post = (query, patch, scope) => call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}${query}`, {
       method: 'POST',
-      body: JSON.stringify({ op: 'save', patch }),
+      body: JSON.stringify({ op: 'roles', scope, patch }),
     }))
 
     // One conversation turns both roles off...
     await post('?session=session-a', { supervise: false, audit: false })
-    // ...and the profile-wide default is set back on for the next one.
-    await post('', { supervise: true, audit: true })
+    // ...and the profile default stays on for the next one.
+    await post('', { supervise: true, audit: true }, 'default')
 
     const visible = (sessionId, name) => record.tools
       .find(entry => entry.definition.name === name)
@@ -589,6 +589,67 @@ test('one conversation can switch the roles off without touching another', async
     assert.equal(visible('session-b', 'codex_supervise'), true, 'a new session starts from the default')
     assert.doesNotMatch(policy('session-a'), /codex_supervise/)
     assert.match(policy('session-b'), /codex_supervise/)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a flip in one conversation never moves another', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const post = (query, op, patch, scope) => call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}${query}`, {
+      method: 'POST',
+      body: JSON.stringify({ op, scope, patch }),
+    }))
+    const visible = (sessionId, name) => record.tools
+      .find(entry => entry.definition.name === name)
+      .options.when({ agent: { session: { id: sessionId } } })
+
+    await post('?session=session-a', 'roles', { supervise: false })
+    assert.equal(visible('session-a', 'codex_supervise'), false)
+    assert.equal(visible('session-b', 'codex_supervise'), true, 'the untouched conversation keeps the default')
+    assert.equal(visible('session-b', 'codex_audit'), true)
+
+    // A later change to the profile default reaches new conversations only.
+    await post('', 'roles', { audit: false }, 'default')
+    assert.equal(visible('session-c', 'codex_audit'), false, 'a new conversation starts from the default')
+    assert.equal(visible('session-a', 'codex_audit'), true, 'an existing choice is not rewritten by the default')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a shared save cannot replay an old switch value', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const post = (query, op, patch) => call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}${query}`, {
+      method: 'POST',
+      body: JSON.stringify({ op, scope: 'session', patch }),
+    }))
+    const visible = name => record.tools
+      .find(entry => entry.definition.name === name)
+      .options.when({ agent: { session: { id: 'session-a' } } })
+
+    await post('?session=session-a', 'roles', { supervise: false, audit: false })
+    // A stale form still carrying the old switches saves an unrelated field.
+    await post('?session=session-a', 'save', { supervise: true, audit: true, model: 'gpt-6.2-astra' })
+
+    assert.equal(visible('codex_supervise'), false, 'the switch keeps the newer flip')
+    assert.equal(visible('codex_audit'), false)
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
@@ -613,7 +674,7 @@ test('the reminder disappears when audit is switched off', async () => {
 
     await call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`, {
       method: 'POST',
-      body: JSON.stringify({ op: 'save', patch: { audit: false } }),
+      body: JSON.stringify({ op: 'roles', scope: 'default', patch: { audit: false } }),
     }))
     assert.equal(String(contextNamed(record, 'codex-supervisor:audit-debt').text({ agent })), '')
   } finally {
@@ -657,7 +718,7 @@ test('a new human request raises a plan reminder until supervision runs', async 
 
     await call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`, {
       method: 'POST',
-      body: JSON.stringify({ op: 'save', patch: { supervise: false } }),
+      body: JSON.stringify({ op: 'roles', scope: 'default', patch: { supervise: false } }),
     }))
     emit('user/message', { source: { kind: 'user' } })
     assert.equal(plan(), '', 'nothing is injected while supervision is off')
