@@ -226,8 +226,70 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Load the Host state, stage edits, and save them.
-     * @returns {object} state, draft, save/discard helpers, and a notice.
+     * Ordered writes shared by every mounted view.
+     *
+     * A write belongs to the conversation it was made in, not to the component
+     * that queued it: switching conversations must not drop a click the user
+     * already made. One queue drains them in order and hands each result back to
+     * whichever view is showing that conversation, if any.
+     */
+    const writer = (() => {
+      const queue = []
+      const listeners = new Map()
+      let draining = false
+      const notify = (sessionId, message) => {
+        const handler = listeners.get(sessionId)
+        if (handler !== undefined) handler(message)
+      }
+      const drain = async () => {
+        if (draining) return
+        draining = true
+        try {
+          while (queue.length > 0) {
+            const operation = queue.shift()
+            try {
+              const next = await rpc('POST', operation.body, operation.sessionId)
+              notify(operation.sessionId, { kind: 'ok', operation, next })
+            } catch (error) {
+              notify(operation.sessionId, {
+                kind: 'error',
+                operation,
+                message: error instanceof Error ? error.message : String(error),
+              })
+            }
+          }
+        } finally {
+          draining = false
+        }
+      }
+      return {
+        /**
+         * Hear the results for one conversation.
+         * @param {string|undefined} sessionId - the conversation.
+         * @param {(message: object) => void} handler - receives each result.
+         * @returns {() => void} unsubscribe.
+         */
+        listen(sessionId, handler) {
+          listeners.set(sessionId, handler)
+          return () => {
+            if (listeners.get(sessionId) === handler) listeners.delete(sessionId)
+          }
+        },
+        /**
+         * Queue one write.
+         * @param {object} operation - session, body and the fields it carries.
+         * @returns {void}
+         */
+        push(operation) {
+          queue.push(operation)
+          void drain()
+        },
+      }
+    })()
+
+    /**
+     * Load the Host state and write each change as it is made.
+     * @returns {object} accepted state, pending intent, write helpers and a notice.
      */
     function useCodexState(sessionId, scope = 'session') {
       const [state, setState] = React.useState(null)
@@ -244,10 +306,6 @@ window.__ModuleLoader__.load({
       // after the view moved to another conversation is dropped instead of
       // painting this one with the other one's switches.
       const generation = React.useRef(0)
-      // One ordered pipeline for both switches and shared fields: a slow
-      // confirmation can never repaint over a newer one.
-      const queue = React.useRef([])
-      const draining = React.useRef(false)
 
       /**
        * Whether a response still belongs to the view on screen.
@@ -264,7 +322,6 @@ window.__ModuleLoader__.load({
         const mine = generation.current
         // A different conversation has different switches, so this starts over
         // instead of showing the previous session's answer.
-        queue.current = []
         setState(null)
         setPending({})
         setText({})
@@ -289,38 +346,60 @@ window.__ModuleLoader__.load({
       const ready = state !== null && (state.session ?? null) === (sessionId ?? null)
       const settings = ready ? { ...state.settings, ...pending } : null
 
-      /** Run every queued write in order, one at a time. */
-      const drain = async () => {
-        if (draining.current) return
-        draining.current = true
-        setBusy(true)
-        try {
-          while (queue.current.length > 0) {
-            const operation = queue.current.shift()
-            const mine = generation.current
-            try {
-              const next = await rpc('POST', operation.body, sessionId)
-              if (generation.current !== mine) return
-              setState(next)
-              // Drop only the fields this write acknowledged, and only when they
-              // were not changed again while it was in flight.
-              setPending(previous => {
-                const copy = { ...previous }
-                for (const [key, value] of Object.entries(operation.fields)) {
-                  if (copy[key] === value) delete copy[key]
-                }
-                return copy
-              })
-              setNotice({ kind: 'saved', text: 'saved' })
-            } catch (error) {
-              if (generation.current !== mine) return
-              setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
-            }
-          }
-        } finally {
-          draining.current = false
+      /** Results for this conversation, including ones queued before we mounted. */
+      React.useEffect(() => {
+        if (sessionId === undefined) return undefined
+        return writer.listen(sessionId, message => {
           setBusy(false)
+          if (message.kind === 'ok') {
+            if ((message.next?.session ?? null) !== sessionId) return
+            setState(message.next)
+            // Drop only the fields this write acknowledged, and only when they
+            // were not changed again while it was in flight.
+            setPending(previous => {
+              const copy = { ...previous }
+              for (const [key, value] of Object.entries(message.operation.fields)) {
+                if (copy[key] === value) delete copy[key]
+              }
+              return copy
+            })
+            setNotice({ kind: 'saved', text: 'saved' })
+            return
+          }
+          // A rejected write must not keep looking saved: put the accepted value
+          // back and say what happened.
+          setPending(previous => {
+            const copy = { ...previous }
+            for (const key of Object.keys(message.operation.fields)) delete copy[key]
+            return copy
+          })
+          setNotice({ kind: 'error', text: message.message })
+        })
+      }, [sessionId])
+
+      /**
+       * Commit the text fields on the way out of the panel.
+       *
+       * Closing the popover must not silently discard a typed edit, and must not
+       * write a value the field would reject either.
+       * @returns {boolean} false when a field holds an invalid value.
+       */
+      const commitText = () => {
+        if (!ready) return true
+        const changes = {}
+        if (text.executable !== undefined) {
+          const value = text.executable.trim()
+          if (value !== settings.executable) changes.executable = value
         }
+        if (text.timeout !== undefined) {
+          const raw = String(text.timeout).trim()
+          const seconds = Number(raw)
+          if (raw === '' || !Number.isInteger(seconds) || seconds < 5 || seconds > 1800) return false
+          if (seconds * 1000 !== settings.timeoutMs) changes.timeoutMs = seconds * 1000
+        }
+        setText({})
+        commit('save', changes)
+        return true
       }
 
       /**
@@ -332,13 +411,14 @@ window.__ModuleLoader__.load({
       const commit = (kind, fields) => {
         if (!ready || Object.keys(fields).length === 0) return
         setPending(previous => ({ ...previous, ...fields }))
-        queue.current.push({
+        setBusy(true)
+        writer.push({
+          sessionId,
           fields,
           body: kind === 'roles'
             ? { op: 'roles', session: sessionId, scope, patch: fields }
             : { op: 'save', session: sessionId, patch: fields },
         })
-        void drain()
       }
 
       return {
@@ -353,6 +433,7 @@ window.__ModuleLoader__.load({
         report: message => setNotice({ kind: 'error', text: message }),
         setRoles: fields => commit('roles', fields),
         commitShared: fields => commit('save', fields),
+        commitText,
       }
     }
 
@@ -439,7 +520,7 @@ window.__ModuleLoader__.load({
               onBlur: event => {
                 const raw = event.target.value.trim()
                 const seconds = Number(raw)
-                const valid = raw !== '' && Number.isFinite(seconds) && seconds >= 5 && seconds <= 1800
+                const valid = raw !== '' && Number.isInteger(seconds) && seconds >= 5 && seconds <= 1800
                 if (!valid) {
                   // Keep the typed text so it can be corrected; do not store a
                   // value the Host would clamp into something the user never saw.
@@ -451,7 +532,7 @@ window.__ModuleLoader__.load({
                   delete next.timeout
                   return next
                 })
-                if (Math.round(seconds) * 1000 !== settings.timeoutMs) onCommit({ timeoutMs: Math.round(seconds) * 1000 })
+                if (seconds * 1000 !== settings.timeoutMs) onCommit({ timeoutMs: seconds * 1000 })
               },
             })),
           ))
@@ -553,14 +634,21 @@ window.__ModuleLoader__.load({
       const rootRef = React.useRef(null)
       const panelRef = React.useRef(null)
 
+      // Leaving the panel keeps a typed edit: closing commits what is valid and
+      // leaves an invalid field visible with its message instead of dropping it.
+      const close = () => {
+        if (flow.commitText() === false) flow.report(t('timeout.invalid'))
+        setOpen(false)
+      }
+
       React.useEffect(() => {
         if (!open) return undefined
         const onPointer = event => {
           if (rootRef.current?.contains(event.target) === true) return
           if (panelRef.current?.contains(event.target) === true) return
-          setOpen(false)
+          close()
         }
-        const onKey = event => { if (event.key === 'Escape') setOpen(false) }
+        const onKey = event => { if (event.key === 'Escape') close() }
         document.addEventListener('pointerdown', onPointer, true)
         document.addEventListener('keydown', onKey)
         return () => {
