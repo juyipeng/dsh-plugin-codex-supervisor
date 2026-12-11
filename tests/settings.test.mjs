@@ -3,7 +3,43 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DEFAULTS, SettingsStore, normalizeSettings, resolveHarnessHome } from '../lib/settings.js'
+import { DEFAULTS, SessionRoleStore, SettingsStore, normalizeSettings, resolveHarnessHome } from '../lib/settings.js'
+
+test('the two switches are remembered per session', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-sessions-'))
+  try {
+    const store = new SessionRoleStore(home)
+    await store.load()
+    const global = { ...DEFAULTS }
+
+    // A change in one conversation is the default for the next one, and the
+    // conversation that made it keeps its own answer.
+    await store.save('session-a', { supervise: false })
+    assert.equal(store.resolve('session-a', global).supervise, false)
+    assert.equal(store.resolve('session-b', global).supervise, true, 'an untouched session keeps the default')
+
+    // A later global change does not reach back into a session that chose.
+    const reloaded = new SessionRoleStore(home)
+    await reloaded.load()
+    assert.equal(reloaded.resolve('session-a', { ...global, supervise: true }).supervise, false)
+    assert.equal(reloaded.resolve('session-c', { ...global, supervise: true }).supervise, true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a session without an id cannot store switches', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-sessions-'))
+  try {
+    const store = new SessionRoleStore(home)
+    await store.save('', { audit: false }).then(
+      () => assert.fail('a nameless session must be rejected'),
+      error => assert.match(String(error.message), /session id is required/),
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 test('normalizeSettings keeps accepted values and drops unknown keys', () => {
   const settings = normalizeSettings({

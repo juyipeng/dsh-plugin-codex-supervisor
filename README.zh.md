@@ -68,6 +68,8 @@ github:juyipeng/dsh-plugin-codex-supervisor
 
 点输入框旁的 Codex 按钮，或在 **设置 → 插件** 里打开插件页。监督者与审计员互相独立：只开一个、两个都开、或者都关。两个都关时，插件不占用任何提示词，也不提供工具。
 
+这两个开关属于**当前会话**：在一个会话里关掉不影响别的会话，而最后一次选择会成为新会话的默认值。模型、推理强度、可执行文件和超时是全局的。
+
 | 控件 | 作用 |
 |---|---|
 | 监督者 | 加入 `codex_supervise` 及对应指导。 |
@@ -76,7 +78,7 @@ github:juyipeng/dsh-plugin-codex-supervisor
 | Codex 可执行文件 | 留空则在 `PATH` 中自动查找。 |
 | 超时 | 单次调用的时限，单位秒。 |
 
-设置保存在 `$DSH_HOME/codex-supervisor/settings.json`。插件行的 `config` 只用于给从未打开过面板的 profile 播种默认值。
+设置保存在 `$DSH_HOME/codex-supervisor/settings.json`，按会话区分的两个开关保存在同目录的 `sessions.json`。插件行的 `config` 只用于给从未打开过面板的 profile 播种默认值。
 
 每当用户提出一个新的请求，插件会注入一行提醒，直到这次任务跑过 `codex_supervise` 为止——所以「先问方案」是默认的第一步，而不是要用户特意交代才发生。
 

@@ -15,13 +15,14 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { detectCodexModels } from './lib/catalog.js'
 import { locateCodex, runConsult } from './lib/codex.js'
 import { LIMITS, loadEvidence, readTranscript, readWorkspaceFacts } from './lib/evidence.js'
 import { createPanelRoute, ROUTE_PATH } from './lib/panel-route.js'
 import { buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from './lib/roles.js'
-import { SettingsStore, resolveHarnessHome } from './lib/settings.js'
+import { SessionRoleStore, SettingsStore, resolveHarnessHome } from './lib/settings.js'
 
 /** Loader entry identity. */
 export const name = 'codex-supervisor'
@@ -301,6 +302,18 @@ export async function apply(ctx, rawConfig) {
   })
   await store.load()
   const settings = () => store.current()
+  const stateDir = join(resolveHarnessHome(), 'codex-supervisor')
+
+  // The switches belong to a conversation: one session may want supervision
+  // while the next does not. Model, effort and timeout stay profile-wide.
+  const sessions = new SessionRoleStore(stateDir)
+  await sessions.load()
+  /**
+   * Settings that apply to one session.
+   * @param {{id?: string}|undefined} session - the agent's session.
+   * @returns {object} resolved settings.
+   */
+  const settingsFor = session => sessions.resolve(session?.id, settings())
 
   // Per-agent audit state, declared here because the tool entry has to read it
   // before starting a consult: a re-audit of the wrong thread must not run at
@@ -344,7 +357,7 @@ export async function apply(ctx, rawConfig) {
    * @returns {Promise<object>} the canonical tool value.
    */
   async function runRole(spec) {
-    const active = settings()
+    const active = settingsFor(spec.exec?.agent?.session)
     if (!active[spec.flag]) {
       throw new Error(spec.flag === 'audit'
         ? 'Codex audits are turned off, so codex_audit does nothing. Do not retry: continue with your own judgment. The user can turn audits on from the Codex chip beside the input box.'
@@ -421,6 +434,21 @@ export async function apply(ctx, rawConfig) {
       reasoningEffort: active.reasoningEffort,
       verdicts: spec.verdicts,
     })
+    // Each consult spends the expensive model's tokens on a small, counted call.
+    // Recording them keeps the cost of supervision measurable instead of guessed.
+    try {
+      if (result.usage !== undefined && result.usage !== null) {
+        mkdirSync(stateDir, { recursive: true })
+        appendFileSync(join(stateDir, 'usage.jsonl'), `${JSON.stringify({
+          at: new Date().toISOString(),
+          role: spec.role,
+          model: active.model,
+          usage: result.usage,
+        })}\n`)
+      }
+    } catch {
+      // A missing counter must never break the consult itself.
+    }
     return {
       answer: result.answer,
       verdict: result.verdict,
@@ -492,7 +520,7 @@ export async function apply(ctx, rawConfig) {
     }, {
       // Each role is hidden from the model while its own switch is off, so an
       // unused role costs nothing in the prompt and cannot be called by habit.
-      when: () => settings()[spec.flag],
+      when: context => settingsFor(context?.agent?.session)[spec.flag],
     }), `codex-supervisor: ${spec.name}`)
   }
 
@@ -535,7 +563,7 @@ export async function apply(ctx, rawConfig) {
     name: 'codex-supervisor:plan-debt',
     order: PROMPT_ORDER + 4,
     text: context => {
-      if (!settings().supervise) return ''
+      if (!settingsFor(context?.agent?.session).supervise) return ''
       const session = context?.agent?.session
       if (session === undefined || session === null || planning.get(session) !== true) return ''
       return 'This task has no Codex plan yet. Before your first edit, call codex_supervise with phase "guide" to get the approach and the steps.'
@@ -546,7 +574,7 @@ export async function apply(ctx, rawConfig) {
     name: 'tool:codex-supervisor',
     order: PROMPT_ORDER,
     interpolate: false,
-    text: () => policyText(settings()),
+    text: context => policyText(settingsFor(context?.agent?.session)),
   }), 'codex-supervisor: prompt')
 
   // A static paragraph loses to completion bias: by the time the agent is writing
@@ -631,7 +659,7 @@ export async function apply(ctx, rawConfig) {
   const continued = new WeakMap()
   ctx.on('agent/turn-stopping', ({ agent }) => {
     if (agent === undefined || agent === null) return
-    if (!settings().audit) return
+    if (!settingsFor(agent.session).audit) return
     const entry = auditState.get(agent)
     if (entry === undefined || entry.repair === null) return
     const target = `${entry.repair.thread}#${entry.rounds}`
@@ -657,7 +685,7 @@ export async function apply(ctx, rawConfig) {
     name: 'codex-supervisor:audit-debt',
     order: PROMPT_ORDER + 5,
     text: context => {
-      if (!settings().audit) return ''
+      if (!settingsFor(context?.agent?.session).audit) return ''
       const entry = auditState.get(context?.agent)
       if (entry === undefined || entry.audited === true) return ''
       if (entry.repair !== null) {
@@ -677,7 +705,7 @@ export async function apply(ctx, rawConfig) {
         path: ROUTE_PATH,
         methods: ['GET', 'POST'],
         requestBody: 'buffered',
-        fetch: createPanelRoute({ store, detect }),
+        fetch: createPanelRoute({ store, sessions, detect }),
       })
       return () => { void dispose() }
     }, 'codex-supervisor: panel route')

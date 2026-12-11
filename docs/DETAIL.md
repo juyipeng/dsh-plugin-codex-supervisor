@@ -71,6 +71,10 @@ A **Codex Supervisor** chip sits in the composer toolbar beside the input box, i
 
 The two roles are independent: either one alone, both, or neither. The guidance follows the switches — one role on injects that role's instructions, both on injects a single combined instruction, and both off injects nothing at all, so the plugin leaves no trace in the prompt and no tool in the toolset. The chip stays visible in that state only because it is how you turn a role back on.
 
+The switches are **per conversation**. The composer slot is session-scoped, so the chip knows which conversation it belongs to and asks the host for that conversation's state; the tools, the injected guidance and the reminders all resolve through the same session id. Turning both off in one conversation therefore leaves every other conversation alone. The last choice is also written to the profile default, so a new conversation starts the way the previous one was left. Model, reasoning effort, executable and timeout stay profile-wide, because they describe the Codex installation rather than the conversation.
+
+A switch saves as soon as it is flipped. It used to be staged until the panel's Save button, which meant closing the popover silently discarded it and the chip went back to showing the old value — indistinguishable from the switch turning itself off.
+
 ## When it fires
 
 The guidance is a checklist, not a judgment call:

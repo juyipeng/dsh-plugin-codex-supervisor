@@ -89,7 +89,8 @@ test('the chip sits in the composer toolbar beside the input box', () => {
   assert.ok(toolbar !== undefined, 'the composer toolbar seat must be registered')
   assert.equal(toolbar.options.id, 'codex-supervisor')
   assert.equal(toolbar.options.locale, 'codexAdvisor')
-  assert.equal(toolbar.component.name, 'ComposerChip')
+  assert.equal(typeof toolbar.component, 'function', 'the chip component is registered')
+  assert.equal(typeof toolbar.component({ t: key => key, sessionId: 'session-1' }), 'object', 'the wrapper renders for the injected session')
 })
 
 test('the same form is offered on the bundle page and the row page', () => {

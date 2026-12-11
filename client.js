@@ -37,7 +37,10 @@ window.__ModuleLoader__.load({
       'chip.title': 'Codex Supervisor: {state}',
       'state.on': 'on',
       'state.off': 'off',
-      'intro': 'Codex reviews this work in two independent roles. These settings apply to every session.',
+      'state.pending': 'loading…',
+      'scope.session': 'The two switches below belong to this conversation.',
+      'scope.default': 'No conversation identified: these switches become the default for new ones.',
+      'intro': 'Codex reviews this work in two independent roles. The two switches belong to this conversation; model, effort and timeout apply to every session.',
       'supervise.label': 'Supervisor',
       'supervise.hint': 'Sets the standard from the user\'s request before work, and gives directives instead of advice.',
       'audit.label': 'Auditor',
@@ -70,7 +73,10 @@ window.__ModuleLoader__.load({
       'chip.title': 'Codex Supervisor: {state}',
       'state.on': '已开启',
       'state.off': '已关闭',
-      'intro': 'Codex 以两个互相独立的角色审查这项工作。这里的设置对所有会话生效。',
+      'state.pending': '读取中…',
+      'scope.session': '下面两个开关只属于当前会话。',
+      'scope.default': '未识别到当前会话：这两个开关会作为新会话的默认值。',
+      'intro': 'Codex 以两个互相独立的角色审查这项工作。两个开关属于当前会话，模型、推理强度和超时对所有会话生效。',
       'supervise.label': '监督者（老师）',
       'supervise.hint': '先按用户的原始需求定标准，给的是指令而不是建议。',
       'audit.label': '审计员',
@@ -127,6 +133,7 @@ window.__ModuleLoader__.load({
 .cxa-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .cxa-chip[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .cxa-chip[data-on="false"]{color:var(--dsw-alias-label-tertiary)}
+.cxa-chip[data-pending="true"]{color:var(--dsw-alias-label-tertiary);opacity:.6;cursor:progress}
 .cxa-chip-chevron{display:grid;place-items:center;flex:none;color:var(--dsw-alias-label-tertiary);transition:transform .12s}
 .cxa-chip[aria-expanded="true"] .cxa-chip-chevron{transform:rotate(180deg)}
 .cxa-pop{position:fixed;z-index:1200;box-sizing:border-box;width:min(340px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:12px;border-radius:var(--dsw-radius-lg);border:1px solid var(--dsw-alias-border-l1);background-color:var(--dsw-specific-input-major);background-image:linear-gradient(var(--dsw-specific-menu),var(--dsw-specific-menu));box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;left:anchor(left);bottom:calc(anchor(top) + 8px)}
@@ -164,10 +171,11 @@ window.__ModuleLoader__.load({
      * @param {object} [body] - JSON body.
      * @returns {Promise<object>} the accepted payload.
      */
-    async function rpc(method, body) {
+    async function rpc(method, body, sessionId) {
+      const query = typeof sessionId === 'string' && sessionId !== '' ? `?session=${encodeURIComponent(sessionId)}` : ''
       let response
       try {
-        response = await fetch(ROUTE, {
+        response = await fetch(`${ROUTE}${query}`, {
           method,
           ...body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
         })
@@ -223,7 +231,7 @@ window.__ModuleLoader__.load({
      * Load the Host state, stage edits, and save them.
      * @returns {object} state, draft, save/discard helpers, and a notice.
      */
-    function useCodexState() {
+    function useCodexState(sessionId) {
       const [state, setState] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
@@ -231,7 +239,11 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         let live = true
-        rpc('GET').then(next => {
+        // A different conversation has different switches, so this starts over
+        // instead of showing the previous session's answer.
+        setState(null)
+        setDraft(null)
+        rpc('GET', undefined, sessionId).then(next => {
           if (!live) return
           setState(next)
           setDraft(next.settings)
@@ -239,7 +251,7 @@ window.__ModuleLoader__.load({
           if (live) setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
         })
         return () => { live = false }
-      }, [])
+      }, [sessionId])
 
       const settings = draft ?? state?.settings ?? null
 
@@ -247,7 +259,24 @@ window.__ModuleLoader__.load({
         if (settings === null) return
         setBusy(true)
         setNotice({ kind: 'idle', text: '' })
-        rpc('POST', { op: 'save', patch: settings }).then(next => {
+        rpc('POST', { op: 'save', session: sessionId, patch: settings }, sessionId).then(next => {
+          setState(next)
+          setDraft(next.settings)
+          setNotice({ kind: 'saved', text: 'saved' })
+        }).catch(error => {
+          setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
+        }).finally(() => { setBusy(false) })
+      }
+
+      // The switches save themselves. A staged switch that is discarded when the
+      // popover closes is exactly what made them look like they turned off on
+      // their own, so a flip is committed immediately - and only the flipped
+      // field is sent, so this view cannot overwrite a change made elsewhere.
+      const saveNow = patch => {
+        if (settings === null) return
+        setBusy(true)
+        setNotice({ kind: 'idle', text: '' })
+        rpc('POST', { op: 'save', session: sessionId, patch }, sessionId).then(next => {
           setState(next)
           setDraft(next.settings)
           setNotice({ kind: 'saved', text: 'saved' })
@@ -261,7 +290,7 @@ window.__ModuleLoader__.load({
         setNotice({ kind: 'idle', text: '' })
       }
 
-      return { state, settings, busy, notice, save, discard, setDraft, setNotice }
+      return { state, settings, busy, notice, save, saveNow, discard, setDraft, setNotice }
     }
 
     /**
@@ -270,7 +299,7 @@ window.__ModuleLoader__.load({
      * @returns {object} a fragment of form rows.
      */
     function formFields(options) {
-      const { t, settings, detected, models, patch } = options
+      const { t, settings, detected, models, patch, onRole } = options
       const inheritedModel = typeof detected.model === 'string' && detected.model !== '' ? detected.model : 'Codex'
       const inheritedEffort = typeof detected.effort === 'string' && detected.effort !== '' ? detected.effort : t('effort.missing')
       const efforts = effortsFor(models, settings.model, detected.model ?? '')
@@ -278,12 +307,12 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         h('div', { className: 'cxa-row' },
           h('span', { className: 'cxa-label' }, t('supervise.label')),
-          toggle(settings.supervise, () => patch({ supervise: !settings.supervise }), t('supervise.label'))),
+          toggle(settings.supervise, () => onRole({ supervise: !settings.supervise }), t('supervise.label'))),
         h('p', { className: 'cxa-hint' }, t('supervise.hint')),
 
         h('div', { className: 'cxa-row' },
           h('span', { className: 'cxa-label' }, t('audit.label')),
-          toggle(settings.audit, () => patch({ audit: !settings.audit }), t('audit.label'))),
+          toggle(settings.audit, () => onRole({ audit: !settings.audit }), t('audit.label'))),
         h('p', { className: 'cxa-hint' }, t('audit.hint')),
         settings.supervise || settings.audit ? null : h('p', { className: 'cxa-hint' }, t('both.off')),
 
@@ -394,7 +423,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'cxa-root' },
         h('style', null, CSS),
         h('p', { className: 'cxa-intro' }, t('intro')),
-        formFields({ t, settings, detected, models, patch }),
+        formFields({ t, settings, detected, models, patch, onRole: flow.saveNow }),
         formActions({
           t,
           dirty,
@@ -417,7 +446,11 @@ window.__ModuleLoader__.load({
      */
     function ComposerChip(props) {
       const t = translator(props?.t)
-      const flow = useCodexState()
+      const flow = useCodexState(props?.sessionId)
+      // Until the host answers, the chip is neither on nor off: showing "off"
+      // while the request is in flight is what made it look like the switches
+      // turned themselves off.
+      const pending = flow.state === null
       const [open, setOpen] = React.useState(false)
       const anchorId = `--cxa-${React.useId().replaceAll(':', '')}`
       const rootRef = React.useRef(null)
@@ -454,9 +487,11 @@ window.__ModuleLoader__.load({
         type: 'button',
         className: 'cxa-chip',
         'data-on': enabled === true,
+        'data-pending': pending === true,
         'aria-haspopup': 'dialog',
         'aria-expanded': open,
-        title: t('chip.title', { state: enabled ? activeRoles : t('state.off') }),
+        disabled: pending,
+        title: t('chip.title', { state: pending ? t('state.pending') : enabled ? activeRoles : t('state.off') }),
         onClick: () => setOpen(value => !value),
       },
       h('span', null, t('chip.label')),
@@ -485,10 +520,11 @@ window.__ModuleLoader__.load({
           'aria-label': t('chip.label'),
         },
         h('div', { className: 'cxa-pophead' }, h('span', null, t('chip.label'))),
+        h('p', { className: 'cxa-meta' }, props?.sessionId === undefined ? t('scope.default') : t('scope.session')),
         settings === null
           ? h('p', { className: 'cxa-meta' }, t('loading'))
           : h(React.Fragment, null,
-            formFields({ t, settings, detected, models, patch }),
+            formFields({ t, settings, detected, models, patch, onRole: flow.saveNow }),
             formActions({
               t,
               dirty,
@@ -509,12 +545,14 @@ window.__ModuleLoader__.load({
           )
         })
         // The seat beside the input box, where the mindmap plugin puts its button.
-        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+        // The slot is session-scoped, so the injection receives the conversation
+        // it renders for: that id is what makes the switches per-session.
+        ctx.slots.inject('conversation.input.left', sessionId => ctx.slots.register({
           name: 'conversation.input.left',
           id: 'codex-supervisor',
           order: 62,
           locale: NS,
-        }, ComposerChip))
+        }, props => ComposerChip({ ...props, sessionId })))
 
         // The same form inline on the plugin's page and its row page.
         const offer = (name, key) => ctx.slots.inject(name, () => ctx.slots.register({

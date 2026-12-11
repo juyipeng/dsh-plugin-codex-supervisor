@@ -562,6 +562,40 @@ test('every field the audit can return is declared in its output schema', async 
   }
 })
 
+test('one conversation can switch the roles off without touching another', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const post = (query, patch) => call(record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}${query}`, {
+      method: 'POST',
+      body: JSON.stringify({ op: 'save', patch }),
+    }))
+
+    // One conversation turns both roles off...
+    await post('?session=session-a', { supervise: false, audit: false })
+    // ...and the profile-wide default is set back on for the next one.
+    await post('', { supervise: true, audit: true })
+
+    const visible = (sessionId, name) => record.tools
+      .find(entry => entry.definition.name === name)
+      .options.when({ agent: { session: { id: sessionId } } })
+    const policy = sessionId => String(record.sections[0].text({ agent: { session: { id: sessionId } } }))
+
+    assert.equal(visible('session-a', 'codex_supervise'), false, 'the session that switched it off stays off')
+    assert.equal(visible('session-b', 'codex_supervise'), true, 'a new session starts from the default')
+    assert.doesNotMatch(policy('session-a'), /codex_supervise/)
+    assert.match(policy('session-b'), /codex_supervise/)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('the reminder disappears when audit is switched off', async () => {
   const previous = process.env.DSH_HOME
   const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))

@@ -68,6 +68,8 @@ A clone updates with `git pull` followed by toggling the plugin's row in **Setti
 
 Click the Codex chip beside the input box, or open the plugin's page under **Settings → Plugins**. Supervisor and Auditor are independent: either one alone, both, or neither. With both off the plugin injects no prompt text and exposes no tools.
 
+The two switches belong to **the conversation you are in**: turning them off in one conversation leaves the others alone, and the last choice also becomes the default a new conversation starts from. Model, reasoning effort, executable and timeout are profile-wide.
+
 | Control | Effect |
 |---|---|
 | Supervisor | Adds `codex_supervise` and its guidance. |
@@ -76,7 +78,7 @@ Click the Codex chip beside the input box, or open the plugin's page under **Set
 | Codex executable | Empty detects the CLI on `PATH`. |
 | Timeout | Deadline for one call, in seconds. |
 
-Settings live in `$DSH_HOME/codex-supervisor/settings.json`. The row's `config` only seeds a profile that has never opened the panel.
+Settings live in `$DSH_HOME/codex-supervisor/settings.json`, and the per-conversation switches in `sessions.json` beside it. The row's `config` only seeds a profile that has never opened the panel.
 
 A new human request injects a one-line reminder until `codex_supervise` has run for that task, so asking for the plan is the default first move instead of something you have to remember to say.
 
