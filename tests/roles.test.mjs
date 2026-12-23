@@ -233,10 +233,41 @@ test('a rejection with findings, evidence, fixes, checks and a linked plan is co
   assert.equal(auditReportOf(answer, 'FAIL').complete, true)
 })
 
-test('a passing audit needs no report, and a blocker that names the gap is valid', () => {
+test('a passing audit needs no report, and a specific blocker is valid', () => {
   assert.equal(auditReportOf('## Verdict\nPASS — all checks hold.', 'PASS').complete, true)
-  const blocker = ['## Verdict', 'FAIL — cannot be judged.', '', '## Verification gaps', 'No test run is recorded.'].join('\n')
+  const blocker = [
+    '## Verdict', 'FAIL — cannot be judged.', '',
+    '## Verification gaps',
+    'No test output is recorded for src/upload.js and the retry cap must be confirmed by running npm test before any verdict is possible.',
+  ].join('\n')
   assert.equal(auditReportOf(blocker, 'FAIL').complete, true)
+  const vague = ['## Verdict', 'FAIL — cannot be judged.', '', '## Verification gaps', 'Unknown.'].join('\n')
+  assert.equal(auditReportOf(vague, 'FAIL').complete, false, 'a bare "unknown" is not an evidence request')
+})
+
+test('label-free findings and dangling references are rejected', () => {
+  const malformed = [
+    '## Verdict', 'FAIL — broken.', '',
+    '## Findings', '1. Evidence fix test.', '',
+    '## Repair plan', '1. Fix finding 99; test.',
+  ].join('\n')
+  const report = auditReportOf(malformed, 'FAIL')
+  assert.equal(report.complete, false)
+  assert.ok(report.problems.some(problem => /has no evidence/.test(problem)))
+  assert.ok(report.problems.some(problem => /finding 99/.test(problem)))
+})
+
+test('a finding not covered by the plan is reported', () => {
+  const answer = [
+    '## Verdict', 'FAIL — two problems.', '',
+    '## Findings',
+    '1. **What is broken** — a. **Evidence** — src/a.js:1. **Exact fix** — change it. **Closure check** — npm test.',
+    '2. **What is broken** — b. **Evidence** — src/b.js:1. **Exact fix** — change it. **Closure check** — npm test.', '',
+    '## Repair plan', '1. Close finding 1; verify with npm test.',
+  ].join('\n')
+  const report = auditReportOf(answer, 'FAIL')
+  assert.equal(report.complete, false)
+  assert.ok(report.problems.some(problem => /finding 2 is not covered/.test(problem)))
 })
 
 test('sources describe what was actually collected', () => {

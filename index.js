@@ -44,19 +44,19 @@ const PROMPT_ORDER = 3060
  */
 const EVIDENCE_LIMITS = {
   supervise: {
-    requests: 2, requestChars: 2_000, claimChars: 2_000,
+    requests: 4, requestChars: 1_500, claimChars: 2_000,
     calls: 8, callChars: 260, results: 5, resultChars: 800,
   },
   audit: {
-    requests: 3, requestChars: 2_400, claimChars: 3_000,
+    requests: 4, requestChars: 1_500, claimChars: 3_000,
     calls: 10, callChars: 320, results: 8, resultChars: 1_200,
   },
 }
 
 /** Largest quoted-file budget each role may use, in characters. */
 const FILE_LIMITS = {
-  supervise: { fileChars: 12_000, totalFileChars: 24_000, diffChars: 6_000 },
-  audit: { fileChars: 24_000, totalFileChars: 48_000, diffChars: 10_000 },
+  supervise: { fileChars: 12_000, totalFileChars: 24_000, diffChars: 6_000, files: 6 },
+  audit: { fileChars: 24_000, totalFileChars: 48_000, diffChars: 10_000, files: 12 },
 }
 
 /** Verdict words each role is asked to lead with. */
@@ -493,6 +493,7 @@ export async function apply(ctx, rawConfig) {
     const files = await loadEvidence(spec.args.files, spec.cwd, {
       maxFileChars: Math.min(config.maxFileChars, fileCaps.fileChars),
       maxTotalChars: Math.min(config.maxTotalEvidenceChars, fileCaps.totalFileChars),
+      maxFiles: fileCaps.files,
     })
     const record = {
       cwd: spec.cwd,
@@ -567,7 +568,7 @@ export async function apply(ctx, rawConfig) {
       // forgets, say so instead of presenting the verdict as actionable.
       ...spec.role === 'audit'
         ? {
-            repairPlan: repairPlanOf(result.answer),
+            repairPlan: report.complete ? repairPlanOf(result.answer) : '',
             complete: report.complete,
             problems: report.problems,
             // A rejection that came back without a thread id cannot be re-audited.
