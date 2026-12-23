@@ -94,6 +94,17 @@ test('an unreadable log is unavailable, not silently empty', () => {
   assert.deepEqual(transcript.requests, [])
 })
 
+test('the longest request survives short follow-ups', () => {
+  const events = []
+  for (let index = 0; index < 8; index++) {
+    events.push(event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: index === 1 ? 'Do not use the network; keep everything local.' : `follow-up ${index}` }] }))
+  }
+  const transcript = readTranscript(events, { requests: 2 })
+  assert.equal(transcript.requests.length, 2)
+  assert.ok(transcript.requests.some(text => text.includes('Do not use the network')), 'the task constraint is kept')
+  assert.equal(transcript.omittedRequests, 6)
+})
+
 test('truncated activity is counted so the reviewer knows it is an excerpt', () => {
   const events = []
   for (let index = 0; index < 12; index++) events.push(event('tool/call', { name: 'read', arguments: `{"i":${index}}` }))

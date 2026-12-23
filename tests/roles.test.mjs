@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from '../lib/roles.js'
+import { auditReportOf, buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from '../lib/roles.js'
 
 /** A record shaped exactly like the one the host assembles. */
 const RECORD = {
@@ -181,7 +181,8 @@ test('the auditor heading "Verdict" is where its verdict is read from', () => {
   assert.match(prompt, /## Verdict\nOne line: PASS, PASS WITH ISSUES, or FAIL/)
 })
 
-test('a repair plan is extracted only when it has actionable steps', () => {  const answer = [
+test('a repair plan is extracted only when it has actionable steps', () => {
+  const answer = [
     '## Verdict',
     'FAIL — the validator is missing.',
     '',
@@ -210,6 +211,32 @@ test('a missing or prose-only repair plan is not a plan', () => {
 test('a repair plan written in Chinese is usable', () => {
   const answer = ['## Verdict', 'FAIL — 还有问题。', '## Repair plan', '1. 修正解析器，并加上回归测试验证。', '2. 跑一遍验收，确认两处都过了。'].join('\n')
   assert.notEqual(repairPlanOf(answer), '', 'the closure check is accepted in either language')
+})
+
+test('a vague rejection is reported incomplete', () => {
+  const answer = ['## Verdict', 'FAIL — broken.', '', '## Repair plan', '1. Review and test.'].join('\n')
+  const report = auditReportOf(answer, 'FAIL')
+  assert.equal(report.complete, false)
+  assert.ok(report.problems.some(problem => /Findings/.test(problem)))
+  assert.ok(report.problems.some(problem => /finding/i.test(problem) || /repair step/.test(problem)))
+})
+
+test('a rejection with findings, evidence, fixes, checks and a linked plan is complete', () => {
+  const answer = [
+    '## Verdict', 'FAIL — the retry is unbounded.', '',
+    '## Findings', '1. **What is broken** — the retry has no cap.',
+    '   **Evidence** — src/upload.js:12 runs `while (true)`.',
+    '   **Exact fix** — add a maxAttempts parameter and stop after it.',
+    '   **Closure check** — `npm test` covers the capped retry.', '',
+    '## Repair plan', '1. Close finding 1 by adding the cap; verify with `npm test`.',
+  ].join('\n')
+  assert.equal(auditReportOf(answer, 'FAIL').complete, true)
+})
+
+test('a passing audit needs no report, and a blocker that names the gap is valid', () => {
+  assert.equal(auditReportOf('## Verdict\nPASS — all checks hold.', 'PASS').complete, true)
+  const blocker = ['## Verdict', 'FAIL — cannot be judged.', '', '## Verification gaps', 'No test run is recorded.'].join('\n')
+  assert.equal(auditReportOf(blocker, 'FAIL').complete, true)
 })
 
 test('sources describe what was actually collected', () => {

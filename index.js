@@ -22,7 +22,7 @@ import { detectCodexModels } from './lib/catalog.js'
 import { locateCodex, runConsult } from './lib/codex.js'
 import { LIMITS, loadEvidence, readTranscript, readWorkspaceFacts } from './lib/evidence.js'
 import { createPanelRoute, ROUTE_PATH } from './lib/panel-route.js'
-import { buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from './lib/roles.js'
+import { auditReportOf, buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from './lib/roles.js'
 import { SessionRoleStore, SettingsStore, resolveHarnessHome } from './lib/settings.js'
 
 /** Loader entry identity. */
@@ -253,6 +253,7 @@ const RESULT_SCHEMA = {
     sources: { type: 'string', description: 'What evidence the harness actually collected for this call.' },
     repairPlan: { type: 'string', description: 'The ordered repair steps, when the audit rejected the work.' },
     complete: { type: 'boolean', description: 'False when a rejecting audit came back without a usable repair plan.' },
+    problems: { type: 'array', items: { type: 'string' }, description: 'What a rejecting audit was missing, when it is incomplete.' },
     supersedes: { type: 'boolean', description: 'True when this audit replaces an earlier rejection that returned no thread id and cannot be re-audited.' },
   },
 }
@@ -304,6 +305,49 @@ async function resolveCwd(ctx, agent, signal) {
  * @param {number} limit - maximum characters.
  * @returns {string} clipped text.
  */
+/**
+ * Trim one agent-supplied field and say so.
+ *
+ * Transcript and file budgets bound the harness's own evidence, but the agent
+ * writes its own goal, plan and claims. Left unbounded they can fill the prompt
+ * by themselves, so they get ceilings too.
+ * @param {unknown} value - the text.
+ * @param {number} limit - maximum characters.
+ * @returns {unknown} the text, possibly truncated.
+ */
+function truncate(value, limit) {
+  if (typeof value !== 'string' || value.length <= limit) return value
+  return `${value.slice(0, limit)}\n…[truncated ${value.length - limit} characters]`
+}
+
+/**
+ * Cap a list of agent-supplied strings.
+ * @param {unknown} value - the list.
+ * @param {number} perItem - limit per entry.
+ * @param {number} maxItems - limit on entries.
+ * @returns {unknown} the capped list.
+ */
+function capList(value, perItem, maxItems) {
+  if (!Array.isArray(value)) return value
+  const capped = value.slice(0, maxItems).map(item => truncate(item, perItem))
+  if (value.length > maxItems) capped.push(`…[${value.length - maxItems} more omitted]`)
+  return capped
+}
+
+/** Ceilings on what the agent's own account may contribute to the record. */
+const AGENT_CAPS = {
+  goal: 1_000,
+  plan: 3_000,
+  outcome: 3_000,
+  claim: 1_200,
+  claims: 10,
+  constraint: 600,
+  constraints: 10,
+  verification: 1_200,
+  verifications: 10,
+  scope: 600,
+}
+
 function clip(text, limit) {
   const flat = String(text).replace(/\s+/g, ' ').trim()
   return flat.length <= limit ? flat : `${flat.slice(0, limit - 1)}…`
@@ -456,13 +500,13 @@ export async function apply(ctx, rawConfig) {
       workspace,
       files,
       agent: {
-        goal: spec.args.goal,
-        plan: spec.role === 'supervise' ? spec.args.plan : undefined,
-        outcome: spec.role === 'audit' ? spec.args.claimedOutcome : undefined,
-        claims: spec.args.claims,
-        constraints: spec.args.constraints,
-        verification: spec.args.verification,
-        scope: spec.args.scope,
+        goal: truncate(spec.args.goal, AGENT_CAPS.goal),
+        plan: spec.role === 'supervise' ? truncate(spec.args.plan, AGENT_CAPS.plan) : undefined,
+        outcome: spec.role === 'audit' ? truncate(spec.args.claimedOutcome, AGENT_CAPS.outcome) : undefined,
+        claims: capList(spec.args.claims, AGENT_CAPS.claim, AGENT_CAPS.claims),
+        constraints: capList(spec.args.constraints, AGENT_CAPS.constraint, AGENT_CAPS.constraints),
+        verification: capList(spec.args.verification, AGENT_CAPS.verification, AGENT_CAPS.verifications),
+        scope: truncate(spec.args.scope, AGENT_CAPS.scope),
       },
     }
     const prompt = spec.role === 'audit'
@@ -511,6 +555,7 @@ export async function apply(ctx, rawConfig) {
     } catch {
       // A missing counter must never break the consult itself.
     }
+    const report = spec.role === 'audit' ? auditReportOf(result.answer, result.verdict) : null
     return {
       answer: result.answer,
       verdict: result.verdict,
@@ -523,7 +568,8 @@ export async function apply(ctx, rawConfig) {
       ...spec.role === 'audit'
         ? {
             repairPlan: repairPlanOf(result.answer),
-            complete: !(result.verdict === 'FAIL' || result.verdict === 'PASS WITH ISSUES') || repairPlanOf(result.answer) !== '',
+            complete: report.complete,
+            problems: report.problems,
             // A rejection that came back without a thread id cannot be re-audited.
             // This result is then a new audit that replaces it, and it says so
             // instead of passing itself off as the answer to that rejection.
@@ -547,16 +593,19 @@ export async function apply(ctx, rawConfig) {
         schema: RESULT_SCHEMA,
         render: (_args, value) => {
           const incomplete = value.complete === false
+          const missing = Array.isArray(value.problems) && value.problems.length > 0
+            ? value.problems.join('; ')
+            : 'no usable repair plan'
           const header = [
             `Codex ${spec.role}${value.model === '' ? '' : ` (${value.model})`}`,
             `${Math.round(value.durationMs / 1000)}s`,
             ...value.verdict === '' ? [] : [value.verdict],
-            ...incomplete ? ['INCOMPLETE: no repair plan'] : [],
+            ...incomplete ? [`INCOMPLETE: ${missing}`] : [],
           ].join(' · ')
           const lines = [header, `evidence — ${value.sources}`]
           if (value.threadId !== '') lines.push(`thread: ${value.threadId} (pass as \`thread\` to continue)`)
           if (incomplete) {
-            lines.push('', 'This audit rejected the work without a repair plan. Ask for one in the same thread before acting on it.')
+            lines.push('', `This audit rejected the work without enough to act on (${missing}). Ask for the missing part in the same thread before acting on it.`)
           }
           lines.push('', value.answer)
           return [{ type: 'text', text: lines.join('\n') }]
