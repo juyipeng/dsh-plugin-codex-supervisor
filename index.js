@@ -44,16 +44,18 @@ const PROMPT_ORDER = 3060
  */
 const EVIDENCE_LIMITS = {
   supervise: {
-    requests: 20, requestChars: 1_500, requestBudget: 6_000,
+    // No count caps: the character budgets decide, so many short follow-ups
+    // cannot crowd out a short constraint.
+    requestChars: 1_500, requestBudget: 6_000,
     claimChars: 2_000,
-    calls: 8, callChars: 260, callBudget: 3_000,
-    results: 8, resultChars: 800, resultBudget: 4_000,
+    callChars: 260, callBudget: 3_000,
+    resultChars: 800, resultBudget: 4_000,
   },
   audit: {
-    requests: 20, requestChars: 1_500, requestBudget: 6_000,
+    requestChars: 1_500, requestBudget: 6_000,
     claimChars: 3_000,
-    calls: 10, callChars: 320, callBudget: 3_000,
-    results: 12, resultChars: 1_200, resultBudget: 6_000,
+    callChars: 320, callBudget: 3_000,
+    resultChars: 1_200, resultBudget: 6_000,
   },
 }
 
@@ -767,10 +769,12 @@ export async function apply(ctx, rawConfig) {
         entry.rounds += 1
       } else if (verdict === '') {
         // No usable verdict: an audit that cannot be read has not happened, and
-        // the debt stays visible even when no file has changed.
+        // the debt stays visible even when no file has changed. A new evidence
+        // request is its own transition, so the turn owes another continuation.
         if (entry.repair === null) entry.repair = { thread }
         entry.needsPlan = true
         entry.audited = false
+        if (entry.evidence !== '') entry.rounds += 1
       } else {
         // PASS WITH ISSUES handled above; anything else is treated as an open
         // rejection rather than a clean result.
