@@ -715,7 +715,7 @@ export async function apply(ctx, rawConfig) {
       // A failed audit call is not a clean slate: the agent must get a usable
       // audit instead of reading the error as a verdict.
       if (exec.name === 'codex_audit') {
-        const failed = auditState.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0 }
+        const failed = auditState.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0, evidence: '' }
         // Only a task with no open rejection needs a plan. When one is being
         // repaired, a failed call must leave that plan and its thread intact.
         if (failed.repair === null) {
@@ -729,12 +729,15 @@ export async function apply(ctx, rawConfig) {
     }
     const session = agent.session
     if (exec.name === 'codex_supervise' && session !== undefined && session !== null) planning.set(session, false)
-    const entry = auditState.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0 }
+    const entry = auditState.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0, evidence: '' }
     if (exec.name === 'codex_audit') {
       const value = result?.value ?? {}
       const verdict = typeof value.verdict === 'string' ? value.verdict : ''
       const thread = typeof value.threadId === 'string' ? value.threadId : ''
       const foreign = entry.repair !== null && entry.repair.thread !== '' && thread !== entry.repair.thread
+      if (!foreign) {
+        entry.evidence = typeof value.evidenceRequest === 'string' ? value.evidenceRequest : ''
+      }
       if (foreign) {
         // An audit of something else says nothing about the open rejection:
         // neither its PASS nor its findings may overwrite the repair in progress.
@@ -762,11 +765,17 @@ export async function apply(ctx, rawConfig) {
         entry.audited = false
         // A new rejection is a new round: the agent owes another continuation.
         entry.rounds += 1
-      } else {
+      } else if (verdict === '') {
         // No usable verdict: an audit that cannot be read has not happened, and
         // the debt stays visible even when no file has changed.
         if (entry.repair === null) entry.repair = { thread }
         entry.needsPlan = true
+        entry.audited = false
+      } else {
+        // PASS WITH ISSUES handled above; anything else is treated as an open
+        // rejection rather than a clean result.
+        if (entry.repair === null) entry.repair = { thread }
+        entry.needsPlan = value.complete === false
         entry.audited = false
       }
     } else if (FILE_TOOLS.has(exec.name)) {
@@ -792,9 +801,11 @@ export async function apply(ctx, rawConfig) {
     if (continued.get(agent) === target) return
     continued.set(agent, target)
     const thread = entry.repair.thread === '' ? '(the same thread)' : entry.repair.thread
-    const text = entry.needsPlan
-      ? `The last codex_audit did not return a usable verdict and no repair plan is open. Call codex_audit again with thread ${thread} and get a plan before stopping.`
-      : `Codex rejected the last audit. Apply its repair plan, then call codex_audit again with thread ${thread}, and repeat until it returns PASS. Do not stop before that.`
+    const text = entry.evidence !== ''
+      ? `The last codex_audit could not rule without more evidence: ${entry.evidence}. Provide that material, then call codex_audit again with thread ${thread}. Do not stop before that.`
+      : entry.needsPlan
+        ? `The last codex_audit did not return a usable verdict and no repair plan is open. Call codex_audit again with thread ${thread} and get a plan before stopping.`
+        : `Codex rejected the last audit. Apply its repair plan, then call codex_audit again with thread ${thread}, and repeat until it returns PASS. Do not stop before that.`
     try {
       agent.steer({
         id: randomUUID(),
@@ -816,9 +827,11 @@ export async function apply(ctx, rawConfig) {
       if (entry === undefined || entry.audited === true) return ''
       if (entry.repair !== null) {
         const thread = entry.repair.thread === '' ? 'the same thread' : `thread ${entry.repair.thread}`
-        return entry.needsPlan
-          ? `The last audit rejected this work without a usable repair plan. Ask for one in ${thread} before acting on it.`
-          : `Codex rejected the last audit. Work its repair plan, then re-audit with ${thread} and confirm each closed step. Repeat until it passes.`
+        return entry.evidence !== ''
+          ? `The last audit could not rule without more evidence: ${entry.evidence} Provide it, then re-audit ${thread}.`
+          : entry.needsPlan
+            ? `The last audit rejected this work without a usable repair plan. Ask for one in ${thread} before acting on it.`
+            : `Codex rejected the last audit. Work its repair plan, then re-audit with ${thread} and confirm each closed step. Repeat until it passes.`
       }
       if (entry.files === 0) return ''
       return `This turn has changed ${entry.files} file${entry.files === 1 ? '' : 's'} and no codex_audit has run since. Run codex_audit before reporting the change as done.`

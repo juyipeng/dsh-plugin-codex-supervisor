@@ -79,6 +79,9 @@ test('readTranscript keeps the original request and reports what it dropped', ()
   const transcript = readTranscript(events, { requests: 3 })
   assert.deepEqual(transcript.requests, ['request 0', 'request 4', 'request 5'])
   assert.equal(transcript.omittedRequests, 3)
+  // Without a count cap the same events fit in the character budget entirely.
+  const unlimited = readTranscript(events)
+  assert.equal(unlimited.omittedRequests, 0)
 })
 
 test('a session without a human request produces an empty request list', () => {
@@ -108,12 +111,18 @@ test('the longest request survives short follow-ups', () => {
 test('truncated activity is counted so the reviewer knows it is an excerpt', () => {
   const events = []
   for (let index = 0; index < 12; index++) events.push(event('tool/call', { name: 'read', arguments: `{"i":${index}}` }))
-  for (let index = 0; index < 9; index++) events.push(event('tool/result', { message: { content: [{ type: 'text', text: `r${index}` }] } }))
+  for (let index = 0; index < 9; index++) events.push(event('tool/result', { message: { content: [{ type: 'text', text: 'r'.repeat(1_000) }] } }))
   const transcript = readTranscript(events)
-  assert.equal(transcript.calls.length, 10)
-  assert.equal(transcript.omittedCalls, 2)
-  assert.equal(transcript.results.length, 8)
-  assert.equal(transcript.omittedResults, 1)
+  assert.ok(transcript.results.length < 9, 'the character budget keeps only what fits')
+  assert.equal(transcript.results.length + transcript.omittedResults, 9)
+  assert.equal(transcript.calls.length + transcript.omittedCalls, 12)
+})
+
+test('blank file entries are counted against the file limit', async () => {
+  const entries = Array.from({ length: 50 }, () => ({ path: '' }))
+  const blocks = await loadEvidence(entries, process.cwd(), { maxFiles: 3, maxTotalChars: 10_000 })
+  assert.ok(blocks.length <= 4, 'one block per admitted entry plus one omission summary')
+  assert.ok(blocks.some(entry => /omitted/.test(entry.error ?? '')), 'the omitted count is reported once')
 })
 
 test('readWorkspaceFacts reports a non-repository honestly', async () => {

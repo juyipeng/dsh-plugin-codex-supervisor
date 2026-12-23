@@ -271,6 +271,34 @@ test('a finding not covered by the plan is reported', () => {
   assert.ok(report.problems.some(problem => /finding 2 is not covered/.test(problem)))
 })
 
+test('a heading-only blocker is an evidence request, not a pass', () => {
+  const answer = ['## Verification gaps', '**Missing** — the test output for src/a.js.', '**Obtain by** — run `npm test` in the repo.'].join('\n')
+  const report = auditReportOf(answer, '')
+  assert.equal(report.complete, true)
+  assert.match(report.evidenceRequest, /test output/)
+})
+
+test('a range reference covers several findings', () => {
+  const answer = [
+    '## Verdict', 'FAIL — two problems.',
+    '## Findings',
+    '1. **What is broken** — a. **Evidence** — src/a.js:1. **Exact fix** — change it. **Closure check** — `npm test`.',
+    '2. **What is broken** — b. **Evidence** — src/b.js:1. **Exact fix** — change it. **Closure check** — `npm test`.',
+    '## Repair plan', '1. Close findings 1–2 by changing both files; verify with `npm test` and confirm the new assertions pass.',
+  ].join('\n')
+  assert.equal(auditReportOf(answer, 'FAIL').complete, true)
+})
+
+test('a step with no concrete check is rejected', () => {
+  const answer = [
+    '## Verdict', 'FAIL — one problem.',
+    '## Findings',
+    '1. **What is broken** — a. **Evidence** — src/a.js:1. **Exact fix** — change it. **Closure check** — `npm test`.',
+    '## Repair plan', '1. Confirm finding 1.',
+  ].join('\n')
+  assert.equal(auditReportOf(answer, 'FAIL').complete, false)
+})
+
 test('sources describe what was actually collected', () => {
   assert.deepEqual(describeSources(RECORD), ['user requests: 1', 'tool calls: 1', 'workspace: git'])
   assert.deepEqual(describeSources({ ...RECORD, workspace: { repo: false } }), ['user requests: 1', 'tool calls: 1', 'workspace: none'])
