@@ -92,9 +92,9 @@ test('the supervisor teaches and decides instead of grading the agent', () => {
   assert.match(prompt, /You are the teacher and supervisor of another AI agent/)
   assert.match(prompt, /you are not grading it; you are\s+supplying the thinking it is missing/)
   assert.match(prompt, /## The call\nOne line: PROCEED, ADJUST, or ASK/)
-  assert.match(prompt, /## How to do it\n[\s\S]*This is the part the agent\s+acts on/)
+  assert.match(prompt, /## How to do it\n[\s\S]*This is the part the\s+agent executes/)
   assert.match(prompt, /## Checks\nHow to know the work is right/)
-  assert.match(prompt, /name anything the agent has misunderstood/)
+  assert.match(prompt, /must be concrete enough to need no interpretation/)
 })
 
 test('the auditor must verify rather than confirm, and name its gaps', () => {
@@ -111,9 +111,9 @@ test('a rejection must come with a repair plan, not just a refusal', () => {
   const prompt = buildAuditPrompt(RECORD)
   assert.match(prompt, /Every problem comes with a way to fix it/)
   assert.match(prompt, /A rejection with no repair plan leaves the agent\s+guessing/)
-  assert.match(prompt, /## Repair plan\nRequired unless the verdict is PASS/)
-  assert.match(prompt, /Each step names the finding it closes and the check that proves it is closed/)
-  assert.match(prompt, /following it should end in a\s+PASS, not in another round of the same findings/)
+  assert.match(prompt, /## Repair plan\nRequired\. The ordered steps that flip the verdict to PASS/)
+  assert.match(prompt, /Each step\s+names the finding it closes/)
+  assert.match(prompt, /must end in a PASS, not in another round of the same findings/)
 })
 
 test('a re-audit checks the repair plan instead of restating the findings', () => {
@@ -123,14 +123,14 @@ test('a re-audit checks the repair plan instead of restating the findings', () =
 
 test('a rejection is a loop, not a verdict on whether to continue', () => {
   const prompt = buildAuditPrompt(RECORD)
-  assert.match(prompt, /[Tt]he agent re-audits this same thread after applying/)
-  assert.match(prompt, /the task is finished only when that re-audit returns PASS/)
-  assert.match(prompt, /PASS ends it, and another\s+rejection is the next set of steps/)
+  assert.match(prompt, /The agent re-audits this same thread after applying it/)
+  assert.match(prompt, /the task is finished only when that\s+re-audit returns PASS/)
 })
 
 test('every finding must carry its own fix', () => {
   const prompt = buildAuditPrompt(RECORD)
-  assert.match(prompt, /## Findings\nOrdered by severity\. For each: what is broken, why it matters, the exact fix/)
+  assert.match(prompt, /## Findings\nNumbered, most severe first\./)
+  assert.match(prompt, /\*\*Closure check\*\* — the command or test that will show it is fixed/)
 })
 
 test('both roles are told they may inspect the workspace', () => {

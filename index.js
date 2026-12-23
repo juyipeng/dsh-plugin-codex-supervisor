@@ -34,6 +34,31 @@ export const inject = ['tools', 'systemPrompt', 'subprocess', 'workingDirectory'
 /** Placement beside the other tool guidance sections (TOOL_*: 1000–3000). */
 const PROMPT_ORDER = 3060
 
+/**
+ * How much of the session is shown to the expensive call.
+ *
+ * The supervisor decides an approach before work exists, so it needs the request
+ * and the agent's reasoning, not the last ten tool outputs. The audit needs more,
+ * but still less than the whole log: these caps are what keep the input
+ * proportional to what is being judged. `files` stays opt-in on both sides.
+ */
+const EVIDENCE_LIMITS = {
+  supervise: {
+    requests: 2, requestChars: 2_000, claimChars: 2_000,
+    calls: 8, callChars: 260, results: 5, resultChars: 800,
+  },
+  audit: {
+    requests: 3, requestChars: 2_400, claimChars: 3_000,
+    calls: 10, callChars: 320, results: 8, resultChars: 1_200,
+  },
+}
+
+/** Largest quoted-file budget each role may use, in characters. */
+const FILE_LIMITS = {
+  supervise: { fileChars: 12_000, totalFileChars: 24_000, diffChars: 6_000 },
+  audit: { fileChars: 24_000, totalFileChars: 48_000, diffChars: 10_000 },
+}
+
 /** Verdict words each role is asked to lead with. */
 const SUPERVISE_VERDICTS = ['PROCEED', 'ADJUST', 'ASK']
 const AUDIT_VERDICTS = ['PASS WITH ISSUES', 'PASS', 'FAIL']
@@ -414,15 +439,16 @@ export async function apply(ctx, rawConfig) {
     } catch {
       events = undefined
     }
-    const transcript = readTranscript(events)
+    const transcript = readTranscript(events, EVIDENCE_LIMITS[spec.role])
+    const fileCaps = FILE_LIMITS[spec.role]
     const workspace = await readWorkspaceFacts({
       subprocess: ctx.subprocess,
       cwd: spec.cwd,
-      maxDiffChars: spec.role === 'audit' ? LIMITS.diffChars : 6_000,
+      maxDiffChars: fileCaps.diffChars,
     })
     const files = await loadEvidence(spec.args.files, spec.cwd, {
-      maxFileChars: config.maxFileChars,
-      maxTotalChars: config.maxTotalEvidenceChars,
+      maxFileChars: Math.min(config.maxFileChars, fileCaps.fileChars),
+      maxTotalChars: Math.min(config.maxTotalEvidenceChars, fileCaps.totalFileChars),
     })
     const record = {
       cwd: spec.cwd,

@@ -36,21 +36,29 @@ If the session log holds no human request, the record says so explicitly and Cod
 - `review` — a plan or partial work exists; judge it, correct it, and say what to do next.
 - `unblock` — the agent is stuck; diagnose the obstacle before giving the way through.
 
-The answer must contain: what the situation really is (including anything the agent misunderstood), the call — `PROCEED`, `ADJUST`, or `ASK` — with the approach it recommends, ordered steps for doing it, the reasoning behind them, the checks that prove the result is right, the traps this work is likely to hit, and what could not be verified.
+The answer must contain: the call — `PROCEED`, `ADJUST`, or `ASK` — with the approach it recommends, ordered steps for doing it (concrete enough to need no interpretation), the reasoning behind them plus anything the agent misunderstood, the checks that prove the result is right, the traps this work is likely to hit, and what could not be verified.
 
 ## Audit
 
-The auditor is told its job is to find what is wrong, not to confirm what is right, and that passing tests are not evidence that the request was met. It reports:
+The auditor is told its job is to find what is wrong, not to confirm what is right, and that passing tests are not evidence that the request was met. The answer opens with the **verdict** line, and the verdict decides the size of the answer:
 
-- scope and method — what it inspected and which commands it ran;
-- a status for each claim: `VERIFIED`, `CONTRADICTED`, or `UNVERIFIED`, with evidence;
-- findings ordered by severity, each with the exact fix rather than only the defect;
-- the acceptance checks derived from the user's request and whether they pass;
-- a one-line verdict: `PASS`, `PASS WITH ISSUES`, or `FAIL`, plus the single most important next action;
-- **a repair plan**, required for any verdict other than `PASS`: the ordered steps that would flip it, smallest and most certain first, each naming the finding it closes and the check that proves it closed;
-- the gaps nobody has checked.
+- `PASS` — stop there. Optionally one short **Residual risks** section for what the agent should know but need not act on. A pass is a few lines, not a form to fill.
+- `PASS WITH ISSUES` or `FAIL` — a complete report is required, in this order:
+  - **Findings**, numbered, most severe first; each states what is broken, the evidence (file:line, command output or log line; without evidence it belongs under Verification gaps), the exact fix, and the closure check;
+  - **Repair plan** — the ordered steps that flip the verdict to `PASS`, smallest and most certain first, each naming the finding it closes and the test that proves it closed; following it must end in a `PASS`, not another round of the same findings;
+  - **Claim results** — one line per claim: `VERIFIED`, `CONTRADICTED`, or `UNVERIFIED`, with evidence;
+  - **Acceptance checks** derived from the user's request and whether each passes;
+  - **Verification gaps** — what nobody has checked.
 
 A rejection is a task list, not a stop sign. The loop is: audit → apply the repair plan → re-audit the same thread → repeat until `PASS`, and only then is the task finished. The plugin tells the agent to work the repair plan rather than come back for another opinion, and a re-audit checks the steps that plan closed instead of restating the original findings. When the auditor cannot name a concrete fix, it has to say which evidence or decision is missing instead of only blocking.
+
+### What the call is given, and what it writes
+
+The expensive model's input is budgeted per role. The supervisor sees the last two requests, the agent's claims, eight tool calls and five short results, a 6,000-character diff and no quoted files unless the agent passes paths. The auditor gets more — two more requests, three more results, the larger diff and the larger file budget — but still not the whole session. The file budgets are ceilinged: raising `maxFileChars` in config beyond the role cap has no effect, because the point is to keep the input proportional to what is being judged.
+
+The output is held to the same principle by two rules in both prompts: begin with the first heading, no preamble and no restating the brief; say only what the reader can act on or check, and cite the record (`file:line`, command, commit) instead of quoting it. Length follows the decision, so a pass collapses to a few lines while a rejection has to be complete.
+
+Codex is also told to read the repository or run commands only where the record cannot settle a claim, and to cite what it ran — that is the only way to check a claim the agent made about code, and it must not turn into an exploration.
 
 ## Continuing a consultation
 
