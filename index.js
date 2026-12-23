@@ -44,12 +44,16 @@ const PROMPT_ORDER = 3060
  */
 const EVIDENCE_LIMITS = {
   supervise: {
-    requests: 4, requestChars: 1_500, claimChars: 2_000,
-    calls: 8, callChars: 260, results: 5, resultChars: 800,
+    requests: 20, requestChars: 1_500, requestBudget: 6_000,
+    claimChars: 2_000,
+    calls: 8, callChars: 260, callBudget: 3_000,
+    results: 8, resultChars: 800, resultBudget: 4_000,
   },
   audit: {
-    requests: 4, requestChars: 1_500, claimChars: 3_000,
-    calls: 10, callChars: 320, results: 8, resultChars: 1_200,
+    requests: 20, requestChars: 1_500, requestBudget: 6_000,
+    claimChars: 3_000,
+    calls: 10, callChars: 320, callBudget: 3_000,
+    results: 12, resultChars: 1_200, resultBudget: 6_000,
   },
 }
 
@@ -254,6 +258,7 @@ const RESULT_SCHEMA = {
     repairPlan: { type: 'string', description: 'The ordered repair steps, when the audit rejected the work.' },
     complete: { type: 'boolean', description: 'False when a rejecting audit came back without a usable repair plan.' },
     problems: { type: 'array', items: { type: 'string' }, description: 'What a rejecting audit was missing, when it is incomplete.' },
+    evidenceRequest: { type: 'string', description: 'When the audit could not name a fix, the evidence it needs before it can rule.' },
     supersedes: { type: 'boolean', description: 'True when this audit replaces an earlier rejection that returned no thread id and cannot be re-audited.' },
   },
 }
@@ -568,9 +573,10 @@ export async function apply(ctx, rawConfig) {
       // forgets, say so instead of presenting the verdict as actionable.
       ...spec.role === 'audit'
         ? {
-            repairPlan: report.complete ? repairPlanOf(result.answer) : '',
+            repairPlan: report.plan,
             complete: report.complete,
             problems: report.problems,
+            evidenceRequest: report.evidenceRequest,
             // A rejection that came back without a thread id cannot be re-audited.
             // This result is then a new audit that replaces it, and it says so
             // instead of passing itself off as the answer to that rejection.
@@ -597,15 +603,19 @@ export async function apply(ctx, rawConfig) {
           const missing = Array.isArray(value.problems) && value.problems.length > 0
             ? value.problems.join('; ')
             : 'no usable repair plan'
+          const needsEvidence = typeof value.evidenceRequest === 'string' && value.evidenceRequest !== ''
           const header = [
             `Codex ${spec.role}${value.model === '' ? '' : ` (${value.model})`}`,
             `${Math.round(value.durationMs / 1000)}s`,
             ...value.verdict === '' ? [] : [value.verdict],
             ...incomplete ? [`INCOMPLETE: ${missing}`] : [],
+            ...needsEvidence ? ['EVIDENCE NEEDED'] : [],
           ].join(' · ')
           const lines = [header, `evidence — ${value.sources}`]
           if (value.threadId !== '') lines.push(`thread: ${value.threadId} (pass as \`thread\` to continue)`)
-          if (incomplete) {
+          if (needsEvidence) {
+            lines.push('', 'The audit could not rule without more evidence. Provide the missing material and re-audit the same thread; do not apply a repair plan that does not exist.')
+          } else if (incomplete) {
             lines.push('', `This audit rejected the work without enough to act on (${missing}). Ask for the missing part in the same thread before acting on it.`)
           }
           lines.push('', value.answer)

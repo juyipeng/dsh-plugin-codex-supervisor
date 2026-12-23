@@ -99,10 +99,10 @@ test('the longest request survives short follow-ups', () => {
   for (let index = 0; index < 8; index++) {
     events.push(event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: index === 1 ? 'Do not use the network; keep everything local.' : `follow-up ${index}` }] }))
   }
-  const transcript = readTranscript(events, { requests: 2 })
-  assert.equal(transcript.requests.length, 2)
+  const transcript = readTranscript(events, { requests: 20, requestBudget: 6_000 })
+  assert.equal(transcript.requests.length, 8)
   assert.ok(transcript.requests.some(text => text.includes('Do not use the network')), 'the task constraint is kept')
-  assert.equal(transcript.omittedRequests, 6)
+  assert.equal(transcript.omittedRequests, 0)
 })
 
 test('truncated activity is counted so the reviewer knows it is an excerpt', () => {

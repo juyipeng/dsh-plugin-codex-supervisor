@@ -238,7 +238,8 @@ test('a passing audit needs no report, and a specific blocker is valid', () => {
   const blocker = [
     '## Verdict', 'FAIL — cannot be judged.', '',
     '## Verification gaps',
-    'No test output is recorded for src/upload.js and the retry cap must be confirmed by running npm test before any verdict is possible.',
+    '**Missing** — the test output for src/upload.js.',
+    '**Obtain by** — run `npm test` in the repository root.',
   ].join('\n')
   assert.equal(auditReportOf(blocker, 'FAIL').complete, true)
   const vague = ['## Verdict', 'FAIL — cannot be judged.', '', '## Verification gaps', 'Unknown.'].join('\n')
