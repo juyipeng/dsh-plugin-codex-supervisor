@@ -20,7 +20,8 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { detectCodexModels } from './lib/catalog.js'
 import { locateCodex, runConsult } from './lib/codex.js'
-import { LIMITS, loadEvidence, readTranscript, readWorkspaceFacts } from './lib/evidence.js'
+import { loadEvidence, readTranscript, readWorkspaceFacts } from './lib/evidence.js'
+import { writeEvidenceBundle } from './lib/evidence-files.js'
 import { createPanelRoute, ROUTE_PATH } from './lib/panel-route.js'
 import { auditReportOf, buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from './lib/roles.js'
 import { SessionRoleStore, SettingsStore, resolveHarnessHome } from './lib/settings.js'
@@ -42,23 +43,6 @@ const PROMPT_ORDER = 3060
  * but still less than the whole log: these caps are what keep the input
  * proportional to what is being judged. `files` stays opt-in on both sides.
  */
-/**
- * Which tool activity each role keeps.
- *
- * No character budgets here: items that mention a changed or quoted path are
- * kept whole, and the rest fill a small recent window. Nothing is cut mid-text.
- */
-const EVIDENCE_LIMITS = {
-  supervise: { calls: 8, results: 6, recent: 3 },
-  audit: { calls: 10, results: 8, recent: 4 },
-}
-
-/** Largest quoted-file budget each role may use, in characters. */
-const FILE_LIMITS = {
-  supervise: { fileChars: 12_000, totalFileChars: 24_000, diffChars: 6_000, files: 6 },
-  audit: { fileChars: 24_000, totalFileChars: 48_000, diffChars: 10_000, files: 12 },
-}
-
 /** Verdict words each role is asked to lead with. */
 const SUPERVISE_VERDICTS = ['PROCEED', 'ADJUST', 'ASK']
 const AUDIT_VERDICTS = ['PASS WITH ISSUES', 'PASS', 'FAIL']
@@ -71,8 +55,8 @@ const DEFAULTS = {
   model: '',
   reasoningEffort: '',
   timeoutMs: 600_000,
-  maxFileChars: LIMITS.fileChars,
-  maxTotalEvidenceChars: LIMITS.totalFileChars,
+  maxFileChars: 24_000,
+  maxTotalEvidenceChars: 96_000,
 }
 
 /** Opening shared by every combination of roles. */
@@ -464,24 +448,16 @@ export async function apply(ctx, rawConfig) {
     } catch {
       events = undefined
     }
-    const fileCaps = FILE_LIMITS[spec.role]
     const workspace = await readWorkspaceFacts({
       subprocess: ctx.subprocess,
       cwd: spec.cwd,
-      maxDiffChars: fileCaps.diffChars,
+      maxDiffChars: Number.POSITIVE_INFINITY,
     })
-    // What the judgment is about: the changed paths plus whatever the agent
-    // quoted. Tool activity that mentions them is kept whole; the rest only
-    // fills a small recent window.
-    const focus = [
-      ...(spec.args.files ?? []).map(entry => (typeof entry?.path === 'string' ? entry.path : '')),
-      ...String(workspace.status ?? '').split('\n').map(line => line.slice(3).trim()),
-    ].filter(part => part !== '')
-    const transcript = readTranscript(events, { ...EVIDENCE_LIMITS[spec.role], focus })
+    const transcript = readTranscript(events)
     const files = await loadEvidence(spec.args.files, spec.cwd, {
-      maxFileChars: Math.min(config.maxFileChars, fileCaps.fileChars),
-      maxTotalChars: Math.min(config.maxTotalEvidenceChars, fileCaps.totalFileChars),
-      maxFiles: fileCaps.files,
+      maxFileChars: Number.POSITIVE_INFINITY,
+      maxTotalChars: Number.POSITIVE_INFINITY,
+      maxFiles: Number.POSITIVE_INFINITY,
     })
     const record = {
       cwd: spec.cwd,
@@ -499,6 +475,14 @@ export async function apply(ctx, rawConfig) {
         verification: listNote(spec.args.verification, AGENT_CAPS.verifications),
         scope: spec.args.scope,
       },
+    }
+    // The complete record goes to disk; the prompt carries the authoritative
+    // short parts plus an index of absolute paths Codex may read.
+    try {
+      record.evidence = writeEvidenceBundle({ root: join(stateDir, 'evidence'), role: spec.role, record })
+    } catch (error) {
+      console.warn('codex-supervisor: could not write the evidence files:', error)
+      record.evidence = { dir: '', files: [] }
     }
     const prompt = spec.role === 'audit'
       ? buildAuditPrompt(record)

@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import {
   blocksToText, clamp, loadEvidence, parseLineRange, readTranscript, readWorkspaceFacts, runCapture,
 } from '../lib/evidence.js'
+import { writeEvidenceBundle } from '../lib/evidence-files.js'
 
 /**
  * Build one session event.
@@ -131,14 +132,15 @@ test('the longest request survives short follow-ups', () => {
   assert.equal(transcript.omittedRequests, 0)
 })
 
-test('truncated activity is counted so the reviewer knows it is an excerpt', () => {
+test('activity is kept in full and nothing is counted as omitted', () => {
   const events = []
   for (let index = 0; index < 12; index++) events.push(event('tool/call', { name: 'read', arguments: `{"i":${index}}` }))
   for (let index = 0; index < 9; index++) events.push(event('tool/result', { message: { content: [{ type: 'text', text: 'r'.repeat(1_000) }] } }))
   const transcript = readTranscript(events)
-  assert.ok(transcript.results.length < 9, 'the character budget keeps only what fits')
-  assert.equal(transcript.results.length + transcript.omittedResults, 9)
-  assert.equal(transcript.calls.length + transcript.omittedCalls, 12)
+  assert.equal(transcript.results.length, 9, 'every result is kept; the caller writes them to a file')
+  assert.equal(transcript.calls.length, 12)
+  assert.equal(transcript.omittedResults, 0)
+  assert.equal(transcript.omittedCalls, 0)
 })
 
 test('blank file entries are counted against the file limit', async () => {
@@ -146,6 +148,30 @@ test('blank file entries are counted against the file limit', async () => {
   const blocks = await loadEvidence(entries, process.cwd(), { maxFiles: 3, maxTotalChars: 10_000 })
   assert.ok(blocks.length <= 4, 'one block per admitted entry plus one omission summary')
   assert.ok(blocks.some(entry => /omitted/.test(entry.error ?? '')), 'the omitted count is reported once')
+})
+
+test('the complete record is written to disk and indexed by absolute path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-supervisor-bundle-'))
+  try {
+    const huge = 'x'.repeat(30_000)
+    const bundle = writeEvidenceBundle({
+      root,
+      role: 'audit',
+      record: {
+        transcript: { requests: ['do the thing'], claims: ['done'], calls: ['read a'], results: [huge] },
+        workspace: { repo: true, status: ' M a.js', diffStat: ' a.js | 1 +', diff: 'diff --git a b' },
+        files: [{ path: 'src/a.js', text: 'const a = 1', firstLine: 1, lastLine: 1 }],
+      },
+    })
+    assert.ok(bundle.files.length >= 4)
+    assert.ok(bundle.files.every(file => isAbsolute(file.path)), 'every path is absolute')
+    const activity = bundle.files.find(file => file.path.endsWith('activity.md'))
+    assert.ok(readFileSync(activity.path, 'utf8').includes(huge), 'the huge result is written whole')
+    const quoted = bundle.files.find(file => file.description === 'quoted file: src/a.js')
+    assert.ok(quoted !== undefined && readFileSync(quoted.path, 'utf8').includes('const a = 1'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('readWorkspaceFacts reports a non-repository honestly', async () => {

@@ -67,13 +67,23 @@ test('an unreadable log is distinguished from a log with no request', () => {
   assert.doesNotMatch(prompt, /contains no human request/)
 })
 
-test('truncated activity is disclosed', () => {
+test('an evidence bundle is indexed by absolute path instead of inlined', () => {
   const prompt = buildAuditPrompt({
     ...RECORD,
-    transcript: { ...RECORD.transcript, omittedCalls: 5, omittedResults: 2 },
+    evidence: {
+      dir: 'C:\\state\\evidence\\audit-1',
+      files: [
+        { path: 'C:\\state\\evidence\\audit-1\\requests.md', description: '3 human requests, verbatim' },
+        { path: 'C:\\state\\evidence\\audit-1\\activity.md', description: '12 tool calls, 9 results' },
+        { path: 'C:\\state\\evidence\\audit-1\\diff.patch', description: 'diff against HEAD (900 characters)' },
+      ],
+    },
   })
-  assert.match(prompt, /5 earlier tool calls are omitted/)
-  assert.match(prompt, /2 earlier tool results are omitted/)
+  assert.match(prompt, /Evidence files \(complete record\)/)
+  assert.match(prompt, /C:\\state\\evidence\\audit-1\\activity\.md/)
+  assert.match(prompt, /12 tool calls, 9 results/)
+  assert.doesNotMatch(prompt, /Tool calls\n/, 'the activity is not inlined when the bundle exists')
+  assert.doesNotMatch(prompt, /while \(true\) \{\}/, 'the diff is not inlined when the bundle exists')
 })
 
 test('a non-repository workspace explains itself', () => {
