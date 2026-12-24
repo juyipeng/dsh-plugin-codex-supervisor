@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { auditReportOf, buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from '../lib/roles.js'
+import { auditReportOf, buildAuditPrompt, buildResumePrompt, buildSupervisePrompt, describeSources, repairPlanOf } from '../lib/roles.js'
 
 /** A record shaped exactly like the one the host assembles. */
 const RECORD = {
@@ -65,6 +65,22 @@ test('an unreadable log is distinguished from a log with no request', () => {
   })
   assert.match(prompt, /The harness could not read this session's log/)
   assert.doesNotMatch(prompt, /contains no human request/)
+})
+
+test('a resume prompt carries only the new requests and the delta bundle', () => {
+  const prompt = buildResumePrompt(
+    {
+      ...RECORD,
+      evidence: { dir: 'C:\\ev', files: [{ path: 'C:\\ev\\requests.md', description: '1 new human requests, verbatim' }] },
+    },
+    { requests: ['Now also handle timeouts.'], calls: [], results: [] },
+    'audit',
+    'guide',
+  )
+  assert.match(prompt, /same thread/i)
+  assert.match(prompt, /Now also handle timeouts\./)
+  assert.doesNotMatch(prompt, /Please add a bounded retry to the upload path\./, 'the old request is not resent')
+  assert.match(prompt, /C:\\ev\\requests\.md/)
 })
 
 test('an evidence bundle is indexed by absolute path instead of inlined', () => {

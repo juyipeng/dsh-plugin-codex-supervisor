@@ -22,8 +22,9 @@ import { detectCodexModels } from './lib/catalog.js'
 import { locateCodex, runConsult } from './lib/codex.js'
 import { loadEvidence, readTranscript, readWorkspaceFacts } from './lib/evidence.js'
 import { writeEvidenceBundle } from './lib/evidence-files.js'
+import { ThreadStore, unseenSince } from './lib/threads.js'
 import { createPanelRoute, ROUTE_PATH } from './lib/panel-route.js'
-import { auditReportOf, buildAuditPrompt, buildSupervisePrompt, describeSources, repairPlanOf } from './lib/roles.js'
+import { auditReportOf, buildAuditPrompt, buildResumePrompt, buildSupervisePrompt, describeSources, repairPlanOf } from './lib/roles.js'
 import { SessionRoleStore, SettingsStore, resolveHarnessHome } from './lib/settings.js'
 
 /** Loader entry identity. */
@@ -343,6 +344,8 @@ export async function apply(ctx, rawConfig) {
   // while the next does not. Model, effort and timeout stay profile-wide.
   const sessions = new SessionRoleStore(stateDir)
   await sessions.load()
+  // What each Codex thread has already been shown, so a resume sends only the delta.
+  const threads = new ThreadStore(join(stateDir, 'threads.json'))
   /**
    * Freeze the switches of every conversation that already exists.
    *
@@ -476,18 +479,33 @@ export async function apply(ctx, rawConfig) {
         scope: spec.args.scope,
       },
     }
+    // A resumed Codex thread remembers everything it was sent, so only what
+    // changed since its last reply is sent again.
+    const requested = typeof spec.args.thread === 'string' ? spec.args.thread : ''
+    const prior = requested === '' ? undefined : threads.get(requested)
+    const delta = prior !== undefined && prior.role === spec.role
+      ? unseenSince(prior, transcript)
+      : undefined
+    const resumeKnown = delta !== undefined
+    const bundleRecord = resumeKnown
+      ? {
+          ...record,
+          transcript: { ...transcript, requests: delta.requests, calls: delta.calls, results: delta.results },
+        }
+      : record
     // The complete record goes to disk; the prompt carries the authoritative
     // short parts plus an index of absolute paths Codex may read.
     try {
-      record.evidence = writeEvidenceBundle({ root: join(stateDir, 'evidence'), role: spec.role, record })
+      record.evidence = writeEvidenceBundle({ root: join(stateDir, 'evidence'), role: spec.role, record: bundleRecord, delta: resumeKnown })
     } catch (error) {
       console.warn('codex-supervisor: could not write the evidence files:', error)
       record.evidence = { dir: '', files: [] }
     }
-    const prompt = spec.role === 'audit'
-      ? buildAuditPrompt(record)
-      : buildSupervisePrompt(record, spec.args.phase ?? 'guide')
-    const requested = typeof spec.args.thread === 'string' ? spec.args.thread : ''
+    const prompt = resumeKnown
+      ? buildResumePrompt(record, delta, spec.role, spec.args.phase ?? 'guide')
+      : spec.role === 'audit'
+        ? buildAuditPrompt(record)
+        : buildSupervisePrompt(record, spec.args.phase ?? 'guide')
     const open = auditState.get(spec.exec?.agent)
     // While a rejection is open, that thread is the only audit that means
     // anything: a new one cannot close it, and its PASS would reach the agent.
@@ -529,6 +547,17 @@ export async function apply(ctx, rawConfig) {
       }
     } catch {
       // A missing counter must never break the consult itself.
+    }
+    // Remember what this thread has now seen so the next resume can send only
+    // the change. A failed write only costs that next resume its shortcut.
+    if (typeof result.threadId === 'string' && result.threadId !== '') {
+      threads.record(result.threadId, {
+        role: spec.role,
+        requests: transcript.requests.length,
+        calls: transcript.calls.length,
+        results: transcript.results.length,
+        at: Date.now(),
+      })
     }
     const report = spec.role === 'audit' ? auditReportOf(result.answer, result.verdict) : null
     return {
