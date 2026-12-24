@@ -307,46 +307,26 @@ async function resolveCwd(ctx, agent, signal) {
  * @returns {string} clipped text.
  */
 /**
- * Trim one agent-supplied field and say so.
+ * Keep every entry of an agent-supplied list whole, noting any left out.
  *
- * Transcript and file budgets bound the harness's own evidence, but the agent
- * writes its own goal, plan and claims. Left unbounded they can fill the prompt
- * by themselves, so they get ceilings too.
- * @param {unknown} value - the text.
- * @param {number} limit - maximum characters.
- * @returns {unknown} the text, possibly truncated.
- */
-function truncate(value, limit) {
-  if (typeof value !== 'string' || value.length <= limit) return value
-  return `${value.slice(0, limit)}\n…[truncated ${value.length - limit} characters]`
-}
-
-/**
- * Cap a list of agent-supplied strings.
+ * The agent's own account is not cut mid-sentence either: a claim or a
+ * constraint cut at a fixed character can lose the condition that decides the
+ * judgment. Counts bound only how many entries are listed, never their text.
  * @param {unknown} value - the list.
- * @param {number} perItem - limit per entry.
  * @param {number} maxItems - limit on entries.
- * @returns {unknown} the capped list.
+ * @returns {unknown} the list, possibly with an omission note appended.
  */
-function capList(value, perItem, maxItems) {
+function listNote(value, maxItems) {
   if (!Array.isArray(value)) return value
-  const capped = value.slice(0, maxItems).map(item => truncate(item, perItem))
-  if (value.length > maxItems) capped.push(`…[${value.length - maxItems} more omitted]`)
-  return capped
+  if (value.length <= maxItems) return value
+  return [...value.slice(0, maxItems), `…[${value.length - maxItems} more omitted]`]
 }
 
-/** Ceilings on what the agent's own account may contribute to the record. */
+/** Largest number of entries the agent lists in one tool call. */
 const AGENT_CAPS = {
-  goal: 1_000,
-  plan: 3_000,
-  outcome: 3_000,
-  claim: 1_200,
   claims: 10,
-  constraint: 600,
   constraints: 10,
-  verification: 1_200,
   verifications: 10,
-  scope: 600,
 }
 
 function clip(text, limit) {
@@ -509,13 +489,15 @@ export async function apply(ctx, rawConfig) {
       workspace,
       files,
       agent: {
-        goal: truncate(spec.args.goal, AGENT_CAPS.goal),
-        plan: spec.role === 'supervise' ? truncate(spec.args.plan, AGENT_CAPS.plan) : undefined,
-        outcome: spec.role === 'audit' ? truncate(spec.args.claimedOutcome, AGENT_CAPS.outcome) : undefined,
-        claims: capList(spec.args.claims, AGENT_CAPS.claim, AGENT_CAPS.claims),
-        constraints: capList(spec.args.constraints, AGENT_CAPS.constraint, AGENT_CAPS.constraints),
-        verification: capList(spec.args.verification, AGENT_CAPS.verification, AGENT_CAPS.verifications),
-        scope: truncate(spec.args.scope, AGENT_CAPS.scope),
+        // The agent's own account is kept whole too: cutting a plan or a claim
+        // mid-sentence can hide the condition that decides the judgment.
+        goal: spec.args.goal,
+        plan: spec.role === 'supervise' ? spec.args.plan : undefined,
+        outcome: spec.role === 'audit' ? spec.args.claimedOutcome : undefined,
+        claims: listNote(spec.args.claims, AGENT_CAPS.claims),
+        constraints: listNote(spec.args.constraints, AGENT_CAPS.constraints),
+        verification: listNote(spec.args.verification, AGENT_CAPS.verifications),
+        scope: spec.args.scope,
       },
     }
     const prompt = spec.role === 'audit'

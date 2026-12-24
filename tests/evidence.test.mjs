@@ -71,6 +71,29 @@ test('readTranscript separates human requests from everything else', () => {
   assert.deepEqual(transcript.results, ['file body'])
 })
 
+test('a clarification reply is human intent even though it arrives as a user/message', () => {
+  const events = [
+    event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'please fix it' }] }),
+    event('user/message', { source: { kind: 'user-question-reply' }, content: [{ type: 'text', text: 'keep everything local' }] }),
+    event('user/message', { source: { kind: 'time-context' }, content: [{ type: 'text', text: 'injected time' }] }),
+  ]
+  const transcript = readTranscript(events)
+  assert.deepEqual(transcript.requests, ['please fix it', 'keep everything local'])
+})
+
+test('activity mentioning a changed path is kept ahead of later noise', () => {
+  const events = []
+  for (let index = 0; index < 10; index++) {
+    events.push(event('tool/result', { message: { content: [{ type: 'text', text: `noise ${index}` }] } }))
+  }
+  events.push(event('tool/result', { message: { content: [{ type: 'text', text: 'src/upload.js failed to parse' }] } }))
+  for (let index = 0; index < 5; index++) {
+    events.push(event('tool/result', { message: { content: [{ type: 'text', text: `later noise ${index}` }] } }))
+  }
+  const transcript = readTranscript(events, { results: 4, recent: 2, focus: ['src/upload.js'] })
+  assert.ok(transcript.results.some(text => text.includes('src/upload.js')), 'relevant evidence survives the noise')
+})
+
 test('human requests are kept whole and never dropped', () => {
   const events = []
   for (let index = 0; index < 6; index++) {
