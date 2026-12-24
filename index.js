@@ -42,21 +42,15 @@ const PROMPT_ORDER = 3060
  * but still less than the whole log: these caps are what keep the input
  * proportional to what is being judged. `files` stays opt-in on both sides.
  */
+/**
+ * Which tool activity each role keeps.
+ *
+ * No character budgets here: items that mention a changed or quoted path are
+ * kept whole, and the rest fill a small recent window. Nothing is cut mid-text.
+ */
 const EVIDENCE_LIMITS = {
-  supervise: {
-    // No count caps: the character budgets decide, so many short follow-ups
-    // cannot crowd out a short constraint.
-    requestChars: 1_500, requestBudget: 6_000,
-    claimChars: 2_000,
-    callChars: 260, callBudget: 3_000,
-    resultChars: 800, resultBudget: 4_000,
-  },
-  audit: {
-    requestChars: 1_500, requestBudget: 6_000,
-    claimChars: 3_000,
-    callChars: 320, callBudget: 3_000,
-    resultChars: 1_200, resultBudget: 6_000,
-  },
+  supervise: { calls: 8, results: 6, recent: 3 },
+  audit: { calls: 10, results: 8, recent: 4 },
 }
 
 /** Largest quoted-file budget each role may use, in characters. */
@@ -490,13 +484,20 @@ export async function apply(ctx, rawConfig) {
     } catch {
       events = undefined
     }
-    const transcript = readTranscript(events, EVIDENCE_LIMITS[spec.role])
     const fileCaps = FILE_LIMITS[spec.role]
     const workspace = await readWorkspaceFacts({
       subprocess: ctx.subprocess,
       cwd: spec.cwd,
       maxDiffChars: fileCaps.diffChars,
     })
+    // What the judgment is about: the changed paths plus whatever the agent
+    // quoted. Tool activity that mentions them is kept whole; the rest only
+    // fills a small recent window.
+    const focus = [
+      ...(spec.args.files ?? []).map(entry => (typeof entry?.path === 'string' ? entry.path : '')),
+      ...String(workspace.status ?? '').split('\n').map(line => line.slice(3).trim()),
+    ].filter(part => part !== '')
+    const transcript = readTranscript(events, { ...EVIDENCE_LIMITS[spec.role], focus })
     const files = await loadEvidence(spec.args.files, spec.cwd, {
       maxFileChars: Math.min(config.maxFileChars, fileCaps.fileChars),
       maxTotalChars: Math.min(config.maxTotalEvidenceChars, fileCaps.totalFileChars),

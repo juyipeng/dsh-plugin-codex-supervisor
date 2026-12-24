@@ -71,17 +71,17 @@ test('readTranscript separates human requests from everything else', () => {
   assert.deepEqual(transcript.results, ['file body'])
 })
 
-test('readTranscript keeps the original request and reports what it dropped', () => {
+test('human requests are kept whole and never dropped', () => {
   const events = []
   for (let index = 0; index < 6; index++) {
     events.push(event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: `request ${index}` }] }))
   }
-  const transcript = readTranscript(events, { requests: 3 })
-  assert.deepEqual(transcript.requests, ['request 0', 'request 4', 'request 5'])
-  assert.equal(transcript.omittedRequests, 3)
-  // Without a count cap the same events fit in the character budget entirely.
-  const unlimited = readTranscript(events)
-  assert.equal(unlimited.omittedRequests, 0)
+  const long = 'x'.repeat(5_000)
+  events.push(event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: long }] }))
+  const transcript = readTranscript(events, { requests: 3, requestChars: 100 })
+  assert.equal(transcript.requests.length, 7)
+  assert.equal(transcript.requests[6], long, 'a long request is not cut')
+  assert.equal(transcript.omittedRequests, 0)
 })
 
 test('a session without a human request produces an empty request list', () => {
@@ -151,7 +151,7 @@ test('readWorkspaceFacts collects status, stat and diff', async () => {
   assert.equal(facts.note, undefined)
 })
 
-test('an oversized diff is truncated with a note', async () => {
+test('an oversized diff is omitted whole with a note instead of being cut', async () => {
   const facts = await readWorkspaceFacts({
     subprocess: fakeSubprocess({
       'git rev-parse --is-inside-work-tree': { text: 'true' },
@@ -160,9 +160,8 @@ test('an oversized diff is truncated with a note', async () => {
     cwd: 'C:\\work',
     maxDiffChars: 100,
   })
-  assert.match(facts.note, /truncated/)
-  assert.match(facts.diff, /characters omitted/)
-  assert.ok(facts.diff.endsWith('x'.repeat(50)), 'the retained tail is the most recent part of the diff')
+  assert.match(facts.note, /not quoted/)
+  assert.equal(facts.diff, '', 'no partial diff is shown')
 })
 
 test('runCapture reports a failed command without throwing', async () => {
@@ -196,8 +195,8 @@ test('loadEvidence reads a range, reports a missing file, and honors the budget'
     assert.equal(blocks[2].error, 'binary file')
 
     const clipped = await loadEvidence([{ path: 'sample.js' }], dir, { maxFileChars: 8, maxTotalChars: 1_000 })
-    assert.equal(clipped[0].truncated, true)
-    assert.equal(clipped[0].text.length, 8)
+    assert.equal(clipped[0].text, undefined, 'a file that does not fit is not cut')
+    assert.match(clipped[0].error, /omitted/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
