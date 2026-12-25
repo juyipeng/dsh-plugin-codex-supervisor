@@ -97,11 +97,11 @@ const POLICY_AUDIT = `\`codex_audit\` — at the moment you are about to write "
 before any commit, push, release or handoff. Also when the user's request states an acceptance
 criterion you are claiming to meet.
 
-Its verdict decides what happens next, not whether the task continues: **a passing audit ends the
-task, and any other verdict is the next instruction** — apply the repair plan, audit again with the
+Its verdict decides what happens next, not whether the task continues: **PASS or PASS WITH ISSUES
+ends the task, and FAIL is the next instruction** — apply the repair plan, audit again with the
 same \`thread\`, and repeat until it passes. Budget is as many rounds as the repair plan needs: an
 extra round costs a minute, reporting a failing result as done is what this exists to prevent. Do
-not report completion, and do not ask the user to decide, on a failing verdict. The exception above —
+not report completion, and do not ask the user to decide, on a FAIL. The exception above —
 explaining why you skipped a call — does not apply to a task already under an open audit: there, the
 repair and the re-audit are the work.`
 
@@ -148,7 +148,7 @@ const AUDIT_DESCRIPTION = [
   '',
   'It receives the original user requests, the tool activity that ran, and the git diff, and it may run read-only commands itself. It does not trust your summary: `claimedOutcome` is labeled unverified, and `claims` are tested one by one as VERIFIED, CONTRADICTED, or UNVERIFIED.',
   '',
-  'Run it as a loop, not a single check: a PASS ends the task, and any other verdict is the next instruction — apply the repair plan, then audit again in the same thread until it passes. Reporting a failing verdict as complete is the one thing this tool exists to prevent.',
+  'Run it as a loop, not a single check: PASS and PASS WITH ISSUES end the task, and FAIL is the next instruction — apply the repair plan, then audit again in the same thread until it passes. Reporting a failing verdict as complete is the one thing this tool exists to prevent.',
   '',
   'Returns findings ordered by severity with a fix for each, the acceptance checks it derived, a verdict, a repair plan that would flip a failing verdict, and the gaps nobody has checked yet. A FAIL is the next task, not a stop sign: work the repair plan instead of asking for another opinion.',
 ].join('\n')
@@ -673,9 +673,12 @@ export async function apply(ctx, rawConfig) {
   // judgement an unreliable model gets wrong.
   const planning = new WeakMap()
   // The direction of a task is Codex's: a goal or plan the agent writes before
-  // supervision answers would steer the work on the agent's own reading.
+  // supervision answers would steer the work on the agent's own reading. The
+  // gate only engages when the agent actually wants to write one — a simple
+  // task that needs no goal or plan never has to call the supervisor.
   const direction = new WeakMap()
   const DIRECTION_TOOLS = new Set(['create_goal', 'todo_write'])
+  const directionOf = session => direction.get(session) ?? { ready: false, requested: false }
   let goals = null
   ctx.inject(['goals'], goalCtx => {
     goals = goalCtx.goals
@@ -712,7 +715,11 @@ export async function apply(ctx, rawConfig) {
     const isDirectionTool = DIRECTION_TOOLS.has(exec?.name)
       || (exec?.name === 'update_goal' && exec?.arguments?.action === 'edit')
     if (!isDirectionTool) return next()
-    if (direction.get(session) === true) return next()
+    if (directionOf(session).ready === true) return next()
+    // Remember that the agent asked for a goal or plan: the next supervision
+    // answer writes Codex's goal into the goal record, but a supervision that
+    // was not asked for one leaves the goal service untouched.
+    direction.set(session, { ready: false, requested: true })
     return Promise.resolve({
       kind: 'deny',
       reason: 'The direction of this task comes from Codex, not from your own reading. Call codex_supervise first: its `## Goal` is the goal and its `## How to do it` steps are the plan. Do not write your own goal or plan before that.',
@@ -731,7 +738,7 @@ export async function apply(ctx, rawConfig) {
         planning.set(session, true)
         // A new human request may be a new task: the direction must come from
         // Codex again before the agent writes a goal or a plan for it.
-        direction.set(session, false)
+        direction.set(session, { ready: false, requested: false })
       }
     } else if (event.type === 'turn/end') {
       // A turn that ends owes nothing: the reminder is about not starting
@@ -747,7 +754,7 @@ export async function apply(ctx, rawConfig) {
       if (!settingsFor(context?.agent?.session).supervise) return ''
       const session = context?.agent?.session
       if (session === undefined || session === null || planning.get(session) !== true) return ''
-      return 'This task has no Codex plan yet. Before your first edit, call codex_supervise with phase "guide" to get the approach and the steps.'
+      return 'If this task is non-trivial (more than one file, a public interface, an irreversible step, or a consequential conclusion), call codex_supervise with phase "guide" before your first edit to get the approach and the steps. A simple one-line change does not need it — and writing a goal or a plan is only possible after Codex has set the direction.'
     },
   }), 'codex-supervisor: plan reminder')
 
@@ -786,9 +793,12 @@ export async function apply(ctx, rawConfig) {
     if (exec.name === 'codex_supervise' && session !== undefined && session !== null) {
       planning.set(session, false)
       // Codex has set the direction for this task: the agent may now write its
-      // goal and plan, built from the answer it just received.
-      direction.set(session, true)
-      applyCodexGoal(agent, goalOf(result?.value?.answer))
+      // goal and plan, built from the answer it just received. The goal is
+      // written into the goal record only when the agent was asking for one —
+      // supervising a small question must not silently create a goal.
+      const prior = directionOf(session)
+      direction.set(session, { ready: true, requested: false })
+      if (prior.requested === true) applyCodexGoal(agent, goalOf(result?.value?.answer))
     }
     const entry = auditState.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0, evidence: '' }
     if (exec.name === 'codex_audit') {
@@ -802,10 +812,11 @@ export async function apply(ctx, rawConfig) {
       if (foreign) {
         // An audit of something else says nothing about the open rejection:
         // neither its PASS nor its findings may overwrite the repair in progress.
-      } else if (verdict === 'PASS') {
-        // Only the audit that answers this rejection can close it. A PASS from
-        // another thread, or one that arrives while the rejecting thread is
-        // unknown, says nothing about the rejected work.
+      } else if (verdict === 'PASS' || verdict === 'PASS WITH ISSUES') {
+        // PASS and PASS WITH ISSUES both end the task: the issues are notes for
+        // the user, not a repair loop. Only the audit that answers this
+        // rejection can close it — one from another thread, or while the
+        // rejecting thread is unknown, proves nothing about the rejected work.
         if (entry.repair === null) entry.audited = true
         else if (entry.repair.thread !== '' && thread === entry.repair.thread) {
           entry.repair = null
@@ -818,7 +829,7 @@ export async function apply(ctx, rawConfig) {
           entry.needsPlan = false
           entry.audited = true
         }
-      } else if (verdict === 'FAIL' || verdict === 'PASS WITH ISSUES') {
+      } else if (verdict === 'FAIL') {
         // Lock the first rejection's thread: a later rejection elsewhere must
         // not move the target the repair is being re-audited against.
         if (entry.repair === null || entry.repair.thread === '') entry.repair = { thread }
@@ -835,8 +846,8 @@ export async function apply(ctx, rawConfig) {
         entry.audited = false
         if (entry.evidence !== '') entry.rounds += 1
       } else {
-        // PASS WITH ISSUES handled above; anything else is treated as an open
-        // rejection rather than a clean result.
+        // Anything not recognized as a verdict is treated as an open rejection
+        // rather than as a clean result.
         if (entry.repair === null) entry.repair = { thread }
         entry.needsPlan = value.complete === false
         entry.audited = false

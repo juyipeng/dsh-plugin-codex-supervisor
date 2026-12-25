@@ -283,13 +283,11 @@ test('a rejection keeps the debt and points at the repair thread', async () => {
     assert.match(debt(), /Codex rejected the last audit/, 'a pass on another thread proves nothing')
 
     emit('codex_audit', { verdict: 'PASS WITH ISSUES', threadId: 'abc-123' })
-    assert.match(debt(), /Codex rejected the last audit/, 'issues are not a pass')
+    assert.equal(debt(), '', 'issues are notes, not another repair loop: the task is accepted')
 
+    emit('codex_audit', { verdict: 'FAIL', threadId: 'abc-123' })
     emit('codex_audit', { verdict: '', complete: false })
     assert.match(debt(), /thread abc-123/, 'a result with no thread cannot overwrite the open repair')
-
-    emit('codex_audit', { verdict: 'PASS', threadId: 'abc-123' })
-    assert.equal(debt(), '', 'only a pass on the rejecting thread clears it')
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
@@ -720,14 +718,14 @@ test('a new human request raises a plan reminder until supervision runs', async 
     assert.equal(plan(), '', 'injected context is not a request')
 
     emit('user/message', { source: { kind: 'user' } })
-    assert.match(plan(), /no Codex plan yet/)
+    assert.match(plan(), /non-trivial/)
     assert.match(plan(), /codex_supervise/)
 
     emit('turn/end', {})
     assert.equal(plan(), '', 'a finished turn owes no plan')
 
     emit('user/message', { source: { kind: 'user' } })
-    assert.match(plan(), /no Codex plan yet/)
+    assert.match(plan(), /non-trivial/)
     record.handlers['tools/result'](
       { name: 'codex_supervise', agent: { session }, signal: new AbortController().signal },
       { isError: false, value: { verdict: 'PROCEED' } },
@@ -799,6 +797,7 @@ test('the agent cannot set its own goal or plan before Codex decides the directi
       () => Promise.resolve({ kind: 'allow' }),
     )
 
+    record.handlers['session/event'](session, { type: 'user/message', data: { source: { kind: 'user' } } })
     const before = await pre('create_goal', { objective: 'x' })
     assert.equal(before.kind, 'deny', 'a goal before supervision is refused')
     assert.match(before.reason, /codex_supervise/)
@@ -807,7 +806,6 @@ test('the agent cannot set its own goal or plan before Codex decides the directi
     assert.equal((await pre('update_goal', { action: 'complete' })).kind, 'allow', 'completing an old goal is not direction-setting')
     assert.equal((await pre('read')).kind, 'allow', 'other tools are untouched')
 
-    record.handlers['session/event'](session, { type: 'user/message', data: { source: { kind: 'user' } } })
     record.handlers['tools/result'](
       { name: 'codex_supervise', agent, signal: new AbortController().signal },
       { isError: false, value: { answer: '## Goal\nShip a bounded retry.\n\n## The call\nPROCEED' } },
@@ -836,16 +834,30 @@ test('the plugin updates the goal when Codex states a different one', async () =
     await plugin.apply(ctx, {})
     const session = { id: 's2' }
     const agent = { session }
-    record.handlers['tools/result'](
-      { name: 'codex_supervise', agent, signal: new AbortController().signal },
-      { isError: false, value: { answer: '## Goal\nFirst goal.\n\n## The call\nPROCEED' } },
+    const pre = (name, args = {}) => record.handlers['tools/pre-execute'](
+      { name, agent, arguments: args },
+      () => Promise.resolve({ kind: 'allow' }),
     )
-    record.handlers['tools/result'](
+    const result = answer => record.handlers['tools/result'](
       { name: 'codex_supervise', agent, signal: new AbortController().signal },
-      { isError: false, value: { answer: '## Goal\nUpdated goal.\n\n## The call\nADJUST' } },
+      { isError: false, value: { answer } },
     )
+
+    record.handlers['session/event'](session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    await pre('create_goal', { objective: 'x' })
+    result('## Goal\nFirst goal.\n\n## The call\nPROCEED')
+    assert.equal(record.goalCreates.length, 1)
+
+    record.handlers['session/event'](session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    await pre('create_goal', { objective: 'x' })
+    result('## Goal\nUpdated goal.\n\n## The call\nADJUST')
     assert.equal(record.goalEdits.length, 1)
     assert.equal(record.goalEdits[0].objective, 'Updated goal.')
+
+    // A supervision nobody asked for a goal in does not touch the goal record.
+    record.handlers['session/event'](session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    result('## Goal\nThird goal.\n\n## The call\nPROCEED')
+    assert.equal(record.goalEdits.length, 1)
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous

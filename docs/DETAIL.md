@@ -43,14 +43,20 @@ The answer must contain: the call — `PROCEED`, `ADJUST`, or `ASK` — with the
 The auditor is told its job is to find what is wrong, not to confirm what is right, and that passing tests are not evidence that the request was met. The answer opens with the **verdict** line, and the verdict decides the size of the answer:
 
 - `PASS` — stop there. Optionally one short **Residual risks** section for what the agent should know but need not act on. A pass is a few lines, not a form to fill.
-- `PASS WITH ISSUES` or `FAIL` — a complete report is required, in this order:
+- `PASS WITH ISSUES` — also ends the task. It is for something real that need not be fixed before the user gets the work (a minor gap, a trade-off, a nice-to-have); the issues go under **Residual risks**, not a repair loop. The two passing verdicts differ only in how much the user is told.
+- `FAIL` — the only verdict that asks for more work, and it requires a complete report, in this order:
   - **Findings**, numbered, most severe first; each states what is broken, the evidence (file:line, command output or log line; without evidence it belongs under Verification gaps), the exact fix, and the closure check;
   - **Repair plan** — the ordered steps that flip the verdict to `PASS`, smallest and most certain first, each naming the finding it closes and the test that proves it closed; following it must end in a `PASS`, not another round of the same findings;
   - **Claim results** — one line per claim: `VERIFIED`, `CONTRADICTED`, or `UNVERIFIED`, with evidence;
   - **Acceptance checks** derived from the user's request and whether each passes;
   - **Verification gaps** — what nobody has checked.
 
-A rejection is a task list, not a stop sign. The loop is: audit → apply the repair plan → re-audit the same thread → repeat until `PASS`, and only then is the task finished. The plugin tells the agent to work the repair plan rather than come back for another opinion, and a re-audit checks the steps that plan closed instead of restating the original findings. When the auditor cannot name a concrete fix, it has to say which evidence or decision is missing instead of only blocking.
+A `FAIL` is a task list, not a stop sign. The loop is: audit → apply the repair plan → re-audit the same thread → repeat until `PASS` (or `PASS WITH ISSUES`), and only then is the task finished. The plugin tells the agent to work the repair plan rather than come back for another opinion, and a re-audit checks the steps that plan closed instead of restating the original findings. When the auditor cannot name a concrete fix, it has to say which evidence or decision is missing instead of only blocking.
+
+Two rules keep that loop from turning into scope creep, where each round invents new requirements:
+
+- The audit judges the user's request, not the auditor's preferences. A `FAIL` finding has to show a defect that violates the original request or breaks correctness; improvements, alternative designs and style choices belong under **Residual risks** and never justify another round.
+- On a re-audit the previous repair plan is the work list. A new `FAIL` finding must show either that the repair introduced a defect or that the result still fails the original request. Anything else is a residual risk. `PASS WITH ISSUES` exists so such non-blocking observations have a home that ends the task instead of extending the loop.
 
 ### What the call is given, and what it writes
 
@@ -66,7 +72,7 @@ The output is held to the same principle by two rules in both prompts: begin wit
 
 The supervisor owns the goal and the plan, not the agent. Its answer opens with `## Goal` — the goal as the original user requests define it, with any divergence from the agent's `goal` field named in `Why` — and its `## How to do it` steps are written by Codex rather than inherited from the agent's plan. The agent's `goal`, `plan`, `claims` and `constraints` are its reading of the task: they are kept because the mismatch is itself evidence, and they are labeled unverified because the agent cannot see which of its beliefs are false. The auditor applies the same rule: it judges against the goal the user requests define and treats a quiet redefinition of the goal in the claimed outcome as a finding.
 
-That ownership is enforced, not just asked for: while supervision is on, `create_goal`, `update_goal` (action `edit`) and `todo_write` are refused by a `tools/pre-execute` gate until `codex_supervise` has answered for the current human request. When a supervision result carries a `## Goal` section, the plugin writes it into DSH's own goal record (creating or editing it through the goal service), so the goal the harness shows and its continuation loop run on is Codex's sentence, not the agent's paraphrase. A new human request closes the gate again: the next task also starts from Codex's direction. Completing or pausing an existing goal is not direction-setting and stays allowed.
+That ownership is enforced, not just asked for — but only when the agent actually wants to write a goal or a plan. While supervision is on, `create_goal`, `update_goal` (action `edit`) and `todo_write` are refused by a `tools/pre-execute` gate until `codex_supervise` has answered for the current human request. A simple task that needs no goal or plan never calls the supervisor: the plugin does not force supervision for every message, and a supervision that nobody asked for a goal in does not create one. When the gate did refuse a goal or plan write, the plugin writes the `## Goal` from the supervision answer into DSH's own goal record (creating or editing it through the goal service), so the goal the harness shows and its continuation loop runs on is Codex's sentence, not the agent's paraphrase. A new human request closes the gate again: the next task also starts from Codex's direction. Completing or pausing an existing goal is not direction-setting and stays allowed.
 
 Codex is also told to read the repository or run commands only where the record cannot settle a claim, and to cite what it ran — that is the only way to check a claim the agent made about code, and it must not turn into an exploration.
 

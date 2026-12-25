@@ -273,6 +273,17 @@ test('a rejection with findings, evidence, fixes, checks and a linked plan is co
   assert.equal(auditReportOf(answer, 'FAIL').complete, true)
 })
 
+test('PASS WITH ISSUES ends the audit without a report, and re-audits cannot add new requirements', () => {
+  assert.equal(auditReportOf('## Verdict\nPASS WITH ISSUES — one minor note.', 'PASS WITH ISSUES').complete, true)
+  const prompt = buildAuditPrompt(RECORD)
+  assert.match(prompt, /PASS and PASS WITH ISSUES both end/)
+  assert.match(prompt, /Judge the user's request, not your preferences/)
+  assert.match(prompt, /a new FAIL finding must show either that the repair introduced a defect/)
+  const resume = buildResumePrompt(RECORD, { requests: [], calls: [], results: [] }, 'audit', 'guide')
+  assert.match(resume, /PASS and PASS WITH ISSUES both end the task/)
+  assert.match(resume, /do not add new requirements/)
+})
+
 test('a passing audit needs no report, and a specific blocker is valid', () => {
   assert.equal(auditReportOf('## Verdict\nPASS — all checks hold.', 'PASS').complete, true)
   const blocker = [
