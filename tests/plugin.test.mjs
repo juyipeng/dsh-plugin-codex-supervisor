@@ -782,6 +782,30 @@ test('the panel reads detected Codex facts and persists settings under the harne
   }
 })
 
+test('a passing audit marks its thread closed; a failing one keeps it for the repair', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const audit = record.tools.find(entry => entry.definition.name === 'codex_audit')
+    const base = {
+      answer: '', verdict: 'PASS', threadId: 't-1', durationMs: 1000, model: '', sources: 'user requests: 1',
+      repairPlan: '', complete: true, problems: [], evidenceRequest: '', supersedes: false,
+    }
+    const passed = audit.definition.output.render({}, base)[0].text
+    assert.match(passed, /thread: t-1 \(closed/)
+    const failed = audit.definition.output.render({}, { ...base, verdict: 'FAIL' })[0].text
+    assert.match(failed, /pass as `thread` to continue/)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('the agent cannot set its own goal or plan before Codex decides the direction', async () => {
   const previous = process.env.DSH_HOME
   const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))

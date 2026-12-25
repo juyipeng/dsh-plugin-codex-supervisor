@@ -75,6 +75,22 @@ test('the supervisor authors the goal and the plan from the user requests, not t
   assert.match(prompt, /adopt it only where it matches the requests/)
 })
 
+test('the guide phase withholds the agent account so Codex forms its own reading', () => {
+  const blind = {
+    ...RECORD,
+    blind: true,
+    agent: {},
+    transcript: { ...RECORD.transcript, claims: [] },
+  }
+  const guide = buildSupervisePrompt(blind, 'guide')
+  assert.match(guide, /Withheld in this guide phase/)
+  assert.doesNotMatch(guide, /Proposed plan/)
+  assert.doesNotMatch(guide, /Assertions to verify/)
+  const review = buildSupervisePrompt(RECORD, 'review')
+  assert.match(review, /Proposed plan/)
+  assert.match(review, /Assertions to verify/)
+})
+
 test('the auditor judges against the request-defined goal and names redefinitions', () => {
   const prompt = buildAuditPrompt(RECORD)
   assert.match(prompt, /Judge against the goal the original user requests define/)

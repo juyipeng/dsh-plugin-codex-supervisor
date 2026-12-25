@@ -90,7 +90,10 @@ task: both are refused until you call it. Then take the goal from its \`## Goal\
 its \`## How to do it\`; a different goal or plan is something you have to justify, not substitute.
 
 Phases: \`guide\` when the approach is not settled, \`review\` when you have a plan and want it
-corrected, \`unblock\` when you are stuck. A one-line answer or ordinary chat does not need one.`
+corrected, \`unblock\` when you are stuck. In \`guide\` your goal, plan and claims are withheld from
+Codex: it derives the goal and the approach from the user's requests itself, so ask before you have
+an opinion instead of proposing one first. In \`review\` and \`unblock\` your plan and claims are shown
+because they are what Codex judges. A one-line answer or ordinary chat does not need one.`
 
 /** Added when audit is on. */
 const POLICY_AUDIT = `\`codex_audit\` — at the moment you are about to write "done", "fixed", "working" or "should now", and
@@ -103,7 +106,9 @@ same \`thread\`, and repeat until it passes. Budget is as many rounds as the rep
 extra round costs a minute, reporting a failing result as done is what this exists to prevent. Do
 not report completion, and do not ask the user to decide, on a FAIL. The exception above —
 explaining why you skipped a call — does not apply to a task already under an open audit: there, the
-repair and the re-audit are the work.`
+repair and the re-audit are the work. Once an audit ends with PASS or PASS WITH ISSUES it is closed:
+for later work call codex_audit without \`thread\` so it starts a fresh audit, and do not carry the old
+thread forward.`
 
 /** Closing shared by every combination of roles. */
 const POLICY_TAIL = `If you decide not to call one of them, say so and why when you report the result; silence is not a
@@ -135,7 +140,7 @@ const SUPERVISE_DESCRIPTION = [
   'Phases: `guide` when nothing is built yet and you want the approach decided; `review` when you already have a plan and want it corrected; `unblock` when you are stuck.',
   '',
   'You do not write the evidence. The harness reads the original user requests from the session log, the tool activity that actually ran, and the git diff; Codex may also read the repository itself. What you supply is your own account, and it is labeled unverified because you cannot see which of your beliefs are false. So:',
-  '- `goal` is what you think you are achieving. Codex checks it against the user\'s words.',
+  '- `goal` is what you think you are achieving. Codex checks it against the user\'s words — except in `guide`, where your goal, plan and claims are withheld so Codex forms its own reading first.',
   '- `plan` is what you intend to do, or what is blocking you.',
   '- `claims` are the specific beliefs the plan depends on, especially ones that would change everything if false. They get tested.',
   '- `constraints` are limits you believe are binding; Codex will challenge one that contradicts the request.',
@@ -484,6 +489,16 @@ export async function apply(ctx, rawConfig) {
         scope: spec.args.scope,
       },
     }
+    // In the guide phase the supervisor should form its own view first: the
+    // agent's own goal, plan and claims are withheld so its framing cannot
+    // anchor Codex. Review and unblock judge an existing plan, and the audit
+    // tests claims, so those phases keep the account.
+    const phase = spec.args.phase ?? 'guide'
+    if (spec.role === 'supervise' && phase === 'guide') {
+      record.blind = true
+      record.agent = {}
+      record.transcript = { ...record.transcript, claims: [] }
+    }
     // A resumed Codex thread remembers everything it was sent, so only what
     // changed since its last reply is sent again.
     const requested = typeof spec.args.thread === 'string' ? spec.args.thread : ''
@@ -495,7 +510,7 @@ export async function apply(ctx, rawConfig) {
     const bundleRecord = resumeKnown
       ? {
           ...record,
-          transcript: { ...transcript, requests: delta.requests, calls: delta.calls, results: delta.results },
+          transcript: { ...record.transcript, requests: delta.requests, calls: delta.calls, results: delta.results },
         }
       : record
     // The complete record goes to disk; the prompt carries the authoritative
@@ -507,10 +522,10 @@ export async function apply(ctx, rawConfig) {
       record.evidence = { dir: '', files: [] }
     }
     const prompt = resumeKnown
-      ? buildResumePrompt(record, delta, spec.role, spec.args.phase ?? 'guide')
+      ? buildResumePrompt(record, delta, spec.role, phase)
       : spec.role === 'audit'
         ? buildAuditPrompt(record)
-        : buildSupervisePrompt(record, spec.args.phase ?? 'guide')
+        : buildSupervisePrompt(record, phase)
     const open = auditState.get(spec.exec?.agent)
     // While a rejection is open, that thread is the only audit that means
     // anything: a new one cannot close it, and its PASS would reach the agent.
@@ -615,7 +630,12 @@ export async function apply(ctx, rawConfig) {
             ...needsEvidence ? ['EVIDENCE NEEDED'] : [],
           ].join(' · ')
           const lines = [header, `evidence — ${value.sources}`]
-          if (value.threadId !== '') lines.push(`thread: ${value.threadId} (pass as \`thread\` to continue)`)
+          const closed = spec.role === 'audit' && (value.verdict === 'PASS' || value.verdict === 'PASS WITH ISSUES')
+          if (value.threadId !== '') {
+            lines.push(closed
+              ? `thread: ${value.threadId} (closed — start a new audit without a thread for any later work; do not reuse this one)`
+              : `thread: ${value.threadId} (pass as \`thread\` to continue)`)
+          }
           if (needsEvidence) {
             lines.push('', 'The audit could not rule without more evidence. Provide the missing material and re-audit the same thread; do not apply a repair plan that does not exist.')
           } else if (incomplete) {
