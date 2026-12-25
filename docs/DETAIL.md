@@ -66,6 +66,8 @@ The output is held to the same principle by two rules in both prompts: begin wit
 
 The supervisor owns the goal and the plan, not the agent. Its answer opens with `## Goal` — the goal as the original user requests define it, with any divergence from the agent's `goal` field named in `Why` — and its `## How to do it` steps are written by Codex rather than inherited from the agent's plan. The agent's `goal`, `plan`, `claims` and `constraints` are its reading of the task: they are kept because the mismatch is itself evidence, and they are labeled unverified because the agent cannot see which of its beliefs are false. The auditor applies the same rule: it judges against the goal the user requests define and treats a quiet redefinition of the goal in the claimed outcome as a finding.
 
+That ownership is enforced, not just asked for: while supervision is on, `create_goal`, `update_goal` (action `edit`) and `todo_write` are refused by a `tools/pre-execute` gate until `codex_supervise` has answered for the current human request. When a supervision result carries a `## Goal` section, the plugin writes it into DSH's own goal record (creating or editing it through the goal service), so the goal the harness shows and its continuation loop run on is Codex's sentence, not the agent's paraphrase. A new human request closes the gate again: the next task also starts from Codex's direction. Completing or pausing an existing goal is not direction-setting and stays allowed.
+
 Codex is also told to read the repository or run commands only where the record cannot settle a claim, and to cite what it ran — that is the only way to check a claim the agent made about code, and it must not turn into an exploration.
 
 ## Continuing a consultation

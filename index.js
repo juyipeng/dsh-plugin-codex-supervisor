@@ -24,7 +24,7 @@ import { loadEvidence, readTranscript, readWorkspaceFacts } from './lib/evidence
 import { writeEvidenceBundle } from './lib/evidence-files.js'
 import { ThreadStore, unseenSince } from './lib/threads.js'
 import { createPanelRoute, ROUTE_PATH } from './lib/panel-route.js'
-import { auditReportOf, buildAuditPrompt, buildResumePrompt, buildSupervisePrompt, describeSources, repairPlanOf } from './lib/roles.js'
+import { auditReportOf, buildAuditPrompt, buildResumePrompt, buildSupervisePrompt, describeSources, goalOf, repairPlanOf } from './lib/roles.js'
 import { SessionRoleStore, SettingsStore, resolveHarnessHome } from './lib/settings.js'
 
 /** Loader entry identity. */
@@ -83,6 +83,11 @@ edit. Any one of these is enough:
 - the same fix has already failed twice;
 - a consequential conclusion is about to be stated, even when no file changes — an architecture
   verdict, a root-cause claim, a research conclusion.
+
+The direction is Codex's, not yours. Do not create or edit your goal (\`create_goal\`, \`update_goal\`
+with action edit) or write your plan (\`todo_write\`) before \`codex_supervise\` has answered for this
+task: both are refused until you call it. Then take the goal from its \`## Goal\` and the steps from
+its \`## How to do it\`; a different goal or plan is something you have to justify, not substitute.
 
 Phases: \`guide\` when the approach is not settled, \`review\` when you have a plan and want it
 corrected, \`unblock\` when you are stuck. A one-line answer or ordinary chat does not need one.`
@@ -667,6 +672,52 @@ export async function apply(ctx, rawConfig) {
   // is too far away, and "decide whether this task is important" is exactly the
   // judgement an unreliable model gets wrong.
   const planning = new WeakMap()
+  // The direction of a task is Codex's: a goal or plan the agent writes before
+  // supervision answers would steer the work on the agent's own reading.
+  const direction = new WeakMap()
+  const DIRECTION_TOOLS = new Set(['create_goal', 'todo_write'])
+  let goals = null
+  ctx.inject(['goals'], goalCtx => {
+    goals = goalCtx.goals
+  })
+  /**
+   * Make Codex's stated goal the session's goal.
+   *
+   * The goal the agent is shown is the supervisor's `## Goal`, not a paraphrase:
+   * the plugin writes it itself when the goal service is present, so the UI and
+   * the continuation loop both run on the same objective Codex set.
+   * @param {object} agent - the working agent.
+   * @param {string} objective - the Goal section from Codex's answer.
+   * @returns {void}
+   */
+  const applyCodexGoal = (agent, objective) => {
+    if (goals === null || goals === undefined || agent === undefined || agent === null) return
+    const text = objective.trim()
+    if (text === '') return
+    try {
+      const current = goals.get(agent)
+      if (current === undefined || current === null) {
+        goals.create(agent, { objective: text })
+      } else if (current.objective !== text) {
+        goals.edit(agent, { id: current.id, revision: current.revision }, { objective: text })
+      }
+    } catch (error) {
+      console.warn('codex-supervisor: could not apply the Codex goal:', error)
+    }
+  }
+  ctx.on('tools/pre-execute', (exec, next) => {
+    const session = exec?.agent?.session
+    if (session === undefined || session === null) return next()
+    if (!settingsFor(session).supervise) return next()
+    const isDirectionTool = DIRECTION_TOOLS.has(exec?.name)
+      || (exec?.name === 'update_goal' && exec?.arguments?.action === 'edit')
+    if (!isDirectionTool) return next()
+    if (direction.get(session) === true) return next()
+    return Promise.resolve({
+      kind: 'deny',
+      reason: 'The direction of this task comes from Codex, not from your own reading. Call codex_supervise first: its `## Goal` is the goal and its `## How to do it` steps are the plan. Do not write your own goal or plan before that.',
+    })
+  })
   ctx.on('session/event', (session, event) => {
     if (session === null || typeof session !== 'object') return
     if (event === null || typeof event !== 'object') return
@@ -675,7 +726,13 @@ export async function apply(ctx, rawConfig) {
     // existed, which is the drift this per-session store exists to stop.
     void sessions.ensure(session.id, store.current()).catch(() => {})
     if (event.type === 'user/message') {
-      if (event.data?.source?.kind === 'user') planning.set(session, true)
+      const source = event.data?.source ?? event.data?.message?.source
+      if (source?.kind === 'user' || source?.kind === 'user-question-reply') {
+        planning.set(session, true)
+        // A new human request may be a new task: the direction must come from
+        // Codex again before the agent writes a goal or a plan for it.
+        direction.set(session, false)
+      }
     } else if (event.type === 'turn/end') {
       // A turn that ends owes nothing: the reminder is about not starting
       // unprompted work, not about carrying a debt across the conversation.
@@ -726,7 +783,13 @@ export async function apply(ctx, rawConfig) {
       return
     }
     const session = agent.session
-    if (exec.name === 'codex_supervise' && session !== undefined && session !== null) planning.set(session, false)
+    if (exec.name === 'codex_supervise' && session !== undefined && session !== null) {
+      planning.set(session, false)
+      // Codex has set the direction for this task: the agent may now write its
+      // goal and plan, built from the answer it just received.
+      direction.set(session, true)
+      applyCodexGoal(agent, goalOf(result?.value?.answer))
+    }
     const entry = auditState.get(agent) ?? { files: 0, audited: true, repair: null, needsPlan: false, rounds: 0, evidence: '' }
     if (exec.name === 'codex_audit') {
       const value = result?.value ?? {}

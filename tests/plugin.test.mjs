@@ -26,6 +26,9 @@ function fakeHost() {
     handlers: {},
     effects: 0,
     injects: [],
+    goalCreates: [],
+    goalEdits: [],
+    currentGoal: null,
   }
   const ctx = {
     tools: {
@@ -81,6 +84,21 @@ function fakeHost() {
               record.routes.push(route)
               return () => {}
             },
+          },
+        },
+        goals: {
+          get() {
+            return record.currentGoal
+          },
+          create(agent, request) {
+            record.goalCreates.push(request)
+            record.currentGoal = { id: 'g1', revision: 1, objective: request.objective }
+            return record.currentGoal
+          },
+          edit(agent, ref, request) {
+            record.goalEdits.push(request)
+            record.currentGoal = { id: ref.id, revision: ref.revision + 1, objective: request.objective }
+            return record.currentGoal
           },
         },
       })
@@ -759,6 +777,75 @@ test('the panel reads detected Codex facts and persists settings under the harne
     await plugin.apply(second.ctx, { model: 'ignored-after-first-save' })
     const reread = await call(second.record.routes[0], new Request(`http://127.0.0.1${ROUTE_PATH}`))
     assert.equal(reread.body.settings.model, 'gpt-6.2-astra')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('the agent cannot set its own goal or plan before Codex decides the direction', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const session = { id: 's1' }
+    const agent = { session }
+    const pre = (name, args = {}) => record.handlers['tools/pre-execute'](
+      { name, agent, arguments: args },
+      () => Promise.resolve({ kind: 'allow' }),
+    )
+
+    const before = await pre('create_goal', { objective: 'x' })
+    assert.equal(before.kind, 'deny', 'a goal before supervision is refused')
+    assert.match(before.reason, /codex_supervise/)
+    assert.equal((await pre('todo_write', {})).kind, 'deny', 'a plan before supervision is refused')
+    assert.equal((await pre('update_goal', { action: 'edit' })).kind, 'deny')
+    assert.equal((await pre('update_goal', { action: 'complete' })).kind, 'allow', 'completing an old goal is not direction-setting')
+    assert.equal((await pre('read')).kind, 'allow', 'other tools are untouched')
+
+    record.handlers['session/event'](session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    record.handlers['tools/result'](
+      { name: 'codex_supervise', agent, signal: new AbortController().signal },
+      { isError: false, value: { answer: '## Goal\nShip a bounded retry.\n\n## The call\nPROCEED' } },
+    )
+    assert.equal((await pre('create_goal', { objective: 'x' })).kind, 'allow', 'supervision unlocks the goal')
+    assert.equal((await pre('todo_write', {})).kind, 'allow')
+    assert.equal(record.goalCreates.length, 1, 'the goal is created from the answer by the plugin')
+    assert.equal(record.goalCreates[0].objective, 'Ship a bounded retry.')
+
+    record.handlers['session/event'](session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    assert.equal((await pre('create_goal', { objective: 'y' })).kind, 'deny', 'a new request needs a new direction')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('the plugin updates the goal when Codex states a different one', async () => {
+  const previous = process.env.DSH_HOME
+  const home = mkdtempSync(join(tmpdir(), 'codex-supervisor-plugin-'))
+  process.env.DSH_HOME = home
+  try {
+    const plugin = await loadPlugin()
+    const { ctx, record } = fakeHost()
+    await plugin.apply(ctx, {})
+    const session = { id: 's2' }
+    const agent = { session }
+    record.handlers['tools/result'](
+      { name: 'codex_supervise', agent, signal: new AbortController().signal },
+      { isError: false, value: { answer: '## Goal\nFirst goal.\n\n## The call\nPROCEED' } },
+    )
+    record.handlers['tools/result'](
+      { name: 'codex_supervise', agent, signal: new AbortController().signal },
+      { isError: false, value: { answer: '## Goal\nUpdated goal.\n\n## The call\nADJUST' } },
+    )
+    assert.equal(record.goalEdits.length, 1)
+    assert.equal(record.goalEdits[0].objective, 'Updated goal.')
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
