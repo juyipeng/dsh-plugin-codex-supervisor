@@ -297,6 +297,32 @@ test('a passing audit needs no report, and a specific blocker is valid', () => {
   assert.equal(auditReportOf(vague, 'FAIL').complete, false, 'a bare "unknown" is not an evidence request')
 })
 
+test('findings written as numbered subsections are still parsed and linked', () => {
+  const answer = [
+    '## Verdict', 'FAIL — two defects.', '',
+    '## Findings',
+    '### 1. 分发失败时可能误删目录',
+    '**What is broken** — concurrent imports delete each other.',
+    '**Evidence** — ingest.py:158.',
+    '**Exact fix** — only clean the temp dir this task owns.',
+    '**Closure check** — add a conflict case and run `python -B tools/dev/test_ingest.py`.',
+    '',
+    '### 2. PDF 回退返回两个值',
+    '**What is broken** — unpack fails.',
+    '**Evidence** — ingest.py:225.',
+    '**Exact fix** — return three values.',
+    '**Closure check** — run the PDF fallback test.',
+    '',
+    '## Repair plan',
+    '1. **关闭 F1**：重写复制逻辑，并运行 `python -B tools/dev/test_ingest.py`。',
+    '2. **关闭 F2**：统一返回契约，运行同一测试脚本。',
+  ].join('\n')
+  const report = auditReportOf(answer, 'FAIL')
+  assert.equal(report.complete, true, JSON.stringify(report.problems))
+  assert.equal(report.findings, 2)
+  assert.match(report.plan, /关闭 F1/)
+})
+
 test('label-free findings and dangling references are rejected', () => {
   const malformed = [
     '## Verdict', 'FAIL — broken.', '',
