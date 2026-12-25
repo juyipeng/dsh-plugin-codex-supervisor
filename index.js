@@ -170,7 +170,7 @@ const SUPERVISE_PARAMETERS = {
   properties: {
     goal: {
       type: 'string',
-      description: 'What you are trying to achieve, in your own words. Labeled unverified: Codex compares it with the original user request.',
+      description: 'Your own reading of what the task is. Labeled unverified: the supervisor derives the goal from the original user requests and names any difference; it is not bound by this field.',
     },
     phase: {
       type: 'string',
@@ -203,7 +203,7 @@ const AUDIT_PARAMETERS = {
   properties: {
     goal: {
       type: 'string',
-      description: 'What the work was supposed to achieve. Labeled unverified: Codex checks it against the original user request.',
+      description: 'Your reading of what the work was supposed to achieve. Labeled unverified: the auditor judges against the goal the original user requests define and treats a redefinition here as a finding.',
     },
     claimedOutcome: {
       type: 'string',

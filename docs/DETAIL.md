@@ -64,6 +64,8 @@ An audit that rejects is only accepted as complete when the report carries numbe
 
 The output is held to the same principle by two rules in both prompts: begin with the first heading, no preamble and no restating the brief; say only what the reader can act on or check, and cite the record (`file:line`, command, commit) instead of quoting it. Length follows the decision, so a pass collapses to a few lines while a rejection has to be complete.
 
+The supervisor owns the goal and the plan, not the agent. Its answer opens with `## Goal` — the goal as the original user requests define it, with any divergence from the agent's `goal` field named in `Why` — and its `## How to do it` steps are written by Codex rather than inherited from the agent's plan. The agent's `goal`, `plan`, `claims` and `constraints` are its reading of the task: they are kept because the mismatch is itself evidence, and they are labeled unverified because the agent cannot see which of its beliefs are false. The auditor applies the same rule: it judges against the goal the user requests define and treats a quiet redefinition of the goal in the claimed outcome as a finding.
+
 Codex is also told to read the repository or run commands only where the record cannot settle a claim, and to cite what it ran — that is the only way to check a claim the agent made about code, and it must not turn into an exploration.
 
 ## Continuing a consultation

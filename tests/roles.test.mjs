@@ -67,6 +67,20 @@ test('an unreadable log is distinguished from a log with no request', () => {
   assert.doesNotMatch(prompt, /contains no human request/)
 })
 
+test('the supervisor authors the goal and the plan from the user requests, not the agent account', () => {
+  const prompt = buildSupervisePrompt(RECORD, 'guide')
+  assert.match(prompt, /## Goal/)
+  assert.match(prompt, /The goal is what the original user requests define, not what the agent says the goal is/)
+  assert.match(prompt, /the plan is yours to write/)
+  assert.match(prompt, /adopt it only where it matches the requests/)
+})
+
+test('the auditor judges against the request-defined goal and names redefinitions', () => {
+  const prompt = buildAuditPrompt(RECORD)
+  assert.match(prompt, /Judge against the goal the original user requests define/)
+  assert.match(prompt, /quietly redefines the goal, that is a finding/)
+})
+
 test('a resume prompt carries only the new requests and the delta bundle', () => {
   const prompt = buildResumePrompt(
     {
